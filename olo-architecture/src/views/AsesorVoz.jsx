@@ -30,7 +30,7 @@ async function mensajeError(error, data) {
   return error?.message || "No se pudo abrir la conversación de voz.";
 }
 
-export function AsesorVoz({ onConsultar, obtenerAdjuntos = () => [], onCerrar }) {
+export function AsesorVoz({ onConsultar, obtenerAdjuntos = () => [], avisos = [], onCerrar }) {
   const [fase, setFase] = useState("conectando");
   const [lineas, setLineas] = useState([]);         // { rol: "tu" | "asesor", texto }
   const [mudo, setMudo] = useState(false);
@@ -65,6 +65,24 @@ export function AsesorVoz({ onConsultar, obtenerAdjuntos = () => [], onCerrar })
   }, [liberar, onCerrar]);
 
   const enviar = (ev) => { const dc = r.current.dc; if (dc?.readyState === "open") dc.send(JSON.stringify(ev)); };
+  // Avisos del chat escrito: entran como contexto; los que traen respuesta del asesor, además, se dicen en voz
+  const hablarAviso = useCallback(() => {
+    if (r.current.respondiendo) { r.current.hablarPendiente = true; return; }
+    const dc = r.current.dc; if (dc?.readyState !== "open") return;
+    dc.send(JSON.stringify({ type:"response.create", response:{ instructions:"Avisa en una o dos frases que ya llegó el análisis del asesor a la pregunta escrita y di su conclusión; el detalle está en pantalla. No repitas todo." } }));
+  }, []);
+  const enviados = useRef(new Set());
+  const enviarAvisos = () => {
+    if (r.current.dc?.readyState !== "open") return;
+    for (const a of avisosRef.current) {
+      if (enviados.current.has(a.id)) continue;
+      enviados.current.add(a.id);
+      enviar({ type:"conversation.item.create", item:{ type:"message", role:"system", content:[{ type:"input_text", text:`[Chat escrito] ${a.texto}` }] } });
+      if (a.hablar) hablarAviso();
+    }
+  };
+  const avisosRef = useRef(avisos);
+  useEffect(() => { avisosRef.current = avisos; enviarAvisos(); }, [avisos]); // eslint-disable-line react-hooks/exhaustive-deps
   const linea = (rol, texto) => texto?.trim() && setLineas(ls => [...ls, { rol, texto: texto.trim() }].slice(-40));
 
   const herramienta = useCallback(async (nombre, args, callId) => {
@@ -95,6 +113,7 @@ export function AsesorVoz({ onConsultar, obtenerAdjuntos = () => [], onCerrar })
     const x = r.current;
     switch (ev.type) {
       case "input_audio_buffer.speech_started": setFase("escuchando"); break;
+      case "response.created": x.respondiendo = true; break;
       case "output_audio_buffer.started": setFase("hablando"); break;
       case "output_audio_buffer.stopped": setFase(f => f === "hablando" ? "escuchando" : f); break;
       case "conversation.item.input_audio_transcription.completed": {
@@ -104,6 +123,8 @@ export function AsesorVoz({ onConsultar, obtenerAdjuntos = () => [], onCerrar })
         break; }
       case "response.output_audio_transcript.done": case "response.audio_transcript.done": linea("asesor", ev.transcript); break;
       case "response.done": {
+        x.respondiendo = false;
+        if (x.hablarPendiente) { x.hablarPendiente = false; setTimeout(() => hablarAviso(), 300); }
         const u = ev.response?.usage, it = u?.input_token_details || {}, ot = u?.output_token_details || {}, cd = it.cached_tokens_details || {};
         if (u) {
           x.uso.audio_entrada += (it.audio_tokens || 0) - (cd.audio_tokens || 0); x.uso.audio_entrada_cache += cd.audio_tokens || 0;
@@ -122,7 +143,7 @@ export function AsesorVoz({ onConsultar, obtenerAdjuntos = () => [], onCerrar })
       case "error": setError(ev.error?.message || "Error en la conversación de voz."); break;
       default: break;
     }
-  }, [herramienta, terminar]);
+  }, [herramienta, terminar, hablarAviso]);
 
   useEffect(() => {
     const x = r.current; Object.assign(x, { uso: { ...VACIO }, consultas: 0, turnos: 0, cerrado: false });
@@ -149,6 +170,7 @@ export function AsesorVoz({ onConsultar, obtenerAdjuntos = () => [], onCerrar })
           const adjs = props.current.obtenerAdjuntos();
           if (adjs.length) enviar({ type:"conversation.item.create", item:{ type:"message", role:"system", content:[{ type:"input_text",
             text:`En este chat hay ${adjs.length} archivo${adjs.length === 1 ? "" : "s"} adjunto${adjs.length === 1 ? "" : "s"}: ${adjs.map(a => `${a.nombre} (${a.tipo})`).join(", ")}. Si preguntan por ellos, léelos con ver_adjuntos; para analizar imágenes o videos usa consultar_asesor.` }] } });
+          enviarAvisos();
           enviar({ type:"response.create", response:{ instructions:`Saluda en una sola frase corta: eres el asesor de cambios del BPA de OLO y preguntas en qué puedes ayudar.${adjs.length ? " Menciona que ves los archivos adjuntos del chat." : ""}` } });
         };
         const oferta = await x.pc.createOffer(); await x.pc.setLocalDescription(oferta);

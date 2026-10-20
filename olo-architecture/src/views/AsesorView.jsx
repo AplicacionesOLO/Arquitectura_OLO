@@ -65,12 +65,19 @@ function Consultar({ onVerSolicitud }) {
   const preparando = adj.some(a => a.preparando);
   const adjRef = useRef(adj);
   useEffect(() => { adjRef.current = adj; }, [adj]);
+  // Chat escrito y voz funcionan como uno: lo que pasa por escrito se le avisa al agente de voz
+  const [avisosVoz, setAvisosVoz] = useState([]);    // { id, texto, hablar }
+  const vozActiva = useRef(false);
+  useEffect(() => { vozActiva.current = voz; }, [voz]);
+  const nAviso = useRef(0), nAdj = useRef(0);
+  const avisarVoz = (texto, hablar = false) => { if (vozActiva.current) setAvisosVoz(as => [...as, { id:`aviso-${++nAviso.current}`, texto, hablar }]); };
   const agregarArchivos = (lista) => {
     const archivos = [...lista];                    // se copia: el selector se vacía enseguida
     for (const f of archivos) {
-      const tmp = { id:`${Date.now()}-${f.name}`, nombre:f.name, preparando:true };
+      const tmp = { id:`adj-${++nAdj.current}-${f.name}`, nombre:f.name, preparando:true };
       setAdj(as => [...as, tmp]);
-      prepararAdjunto(f).then(a => setAdj(as => as.map(x => x.id === tmp.id ? a : x)));
+      prepararAdjunto(f).then(a => { setAdj(as => as.map(x => x.id === tmp.id ? a : x));
+        if (!a.error) avisarVoz(`Acaban de adjuntar en el chat «${a.nombre}» (${a.tipo}${a.nota ? `, ${a.nota}` : ""}); está en la caja de texto, todavía sin enviar. Ya lo puedes leer con ver_adjuntos.`); });
     }
   };
   const [hilos, setHilos] = useState([]);
@@ -111,7 +118,9 @@ function Consultar({ onVerSolicitud }) {
     const nuevos = paraElModelo(adjuntos);
     let quedan = Math.max(0, 8 - nuevos.reduce((n, a) => n + a.imagenes.length, 0));
     const contexto = [...extra, ...adjuntosDeLaConversacion()].map(a => { const imagenes = (a.imagenes || []).slice(0, quedan); quedan -= imagenes.length; return { ...a, imagenes, previo:true }; });
-    setTurnos(ts => [...ts, { pregunta, cargando:true, voz:desdeVoz, created_at:new Date().toISOString(), adjuntos: adjuntos.map(a => ({ nombre:a.nombre, tipo:a.tipo, destino:a.destino })) }]);
+    setTurnos(ts => [...ts, { pregunta, cargando:true, voz:desdeVoz, created_at:new Date().toISOString(), adjModelo: nuevos, adjuntos: adjuntos.map(a => ({ nombre:a.nombre, tipo:a.tipo, destino:a.destino })) }]);
+    turnosRef.current = [...turnosRef.current, { pregunta, adjModelo: nuevos }];   // la voz lo ve ya, sin esperar al render
+    if (!desdeVoz) avisarVoz(`Por escrito preguntaron: «${pregunta.slice(0, 300)}»${adjuntos.length ? `, con ${adjuntos.length} adjunto${adjuntos.length === 1 ? "" : "s"}: ${adjuntos.map(a => a.nombre).join(", ")}` : ""}. El asesor lo está analizando (20 a 60 s). Los adjuntos ya los puedes leer con ver_adjuntos.`);
     // 1) cada original se guarda donde va (Documentación oficial ePRAC o Conocimiento abstracto)
     const meta = [];
     for (const a of adjuntos) {
@@ -126,6 +135,9 @@ function Consultar({ onVerSolicitud }) {
       ? { ...t, cargando:false, adjuntos: meta, adjModelo: nuevos, error: data?.error || error?.message || "No se pudo consultar al asesor." }
       : { ...t, cargando:false, adjuntos: meta, adjModelo: nuevos, ...data }); });
     cargarHilos();
+    if (!desdeVoz) { const x = data?.respuesta || {};
+      avisarVoz(fallo ? `El asesor no pudo responder la pregunta escrita «${pregunta.slice(0, 200)}»: ${data?.error || error?.message || "error"}.`
+        : `Ya llegó la respuesta del asesor a la pregunta escrita «${pregunta.slice(0, 200)}»: veredicto ${x.veredicto}. ${String(x.resumen || "").slice(0, 500)} Recomendación: ${String(x.recomendacion || "").slice(0, 300)}`, true); }
     return fallo ? null : data?.respuesta;
   };
   const enviar = async (q = texto) => {
@@ -174,9 +186,9 @@ function Consultar({ onVerSolicitud }) {
   return <div style={{ display:"grid", gridTemplateColumns:"minmax(0, 1fr) 290px", gap:16, alignItems:"start" }}>
     <style>{`@keyframes asesorPunto { 0%,80%,100% { opacity:.25 } 40% { opacity:1 } }`}</style>
     <div style={{ background:"#fff", border:`1px solid ${DESIGN.border}`, borderRadius:12, display:"flex", flexDirection:"column", height:"calc(100vh - 230px)", minHeight:460, overflow:"hidden" }}>
-      {voz ? <AsesorVoz onConsultar={q => consultar(q, true, [], todosLosAdjuntos().filter(a => !a.enviado))} obtenerAdjuntos={todosLosAdjuntos} onCerrar={() => setVoz(false)}/>
+      {voz ? <AsesorVoz onConsultar={q => consultar(q, true, [], todosLosAdjuntos().filter(a => !a.enviado))} obtenerAdjuntos={todosLosAdjuntos} avisos={avisosVoz} onCerrar={() => setVoz(false)}/>
         : <div style={{ display:"flex", justifyContent:"flex-end", padding:"8px 12px 0" }}>
-            <button onClick={() => setVoz(true)} title="Conversación de voz en tiempo real con el asesor (micrófono)"
+            <button onClick={() => { setAvisosVoz([]); setVoz(true); }} title="Conversación de voz en tiempo real con el asesor (micrófono)"
               style={{ fontSize:13, fontWeight:700, color:"#fff", background:"#7c3aed", border:"none", borderRadius:8, padding:"7px 14px", cursor:"pointer", fontFamily:DESIGN.font }}>🎙 Hablar con el asesor</button>
           </div>}
       <div style={{ flex:1, overflowY:"auto", padding:"18px 18px 8px", display:"flex", flexDirection:"column", gap:14 }}>

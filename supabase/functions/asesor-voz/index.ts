@@ -18,7 +18,8 @@ const CFG = {
   activo: true, modelo: "gpt-realtime-mini", voz: "cedar", transcripcion: "gpt-4o-mini-transcribe",
   limite_mensual_usd: 20, max_minutos: 20,
   // costo: largo máximo de cada respuesta hablada y cuánto historial se vuelve a enviar (y cobrar) en cada turno
-  max_tokens_respuesta: 300, retencion_historial: 0.5,
+  // 300 cortaba respuestas a media frase (≈ 10–15 s de voz): el largo lo controlan las instrucciones
+  max_tokens_respuesta: 1200, retencion_historial: 0.5,
   // US$ por millón de tokens (precios de lista de OpenAI; verificar y ajustar en Monitor si cambian)
   precios_usd_millon: { audio_entrada: 10, audio_entrada_cache: 0.3, texto_entrada: 0.6, texto_entrada_cache: 0.06, audio_salida: 20, texto_salida: 2.4, transcripcion_entrada: 3, transcripcion_salida: 5 },
 };
@@ -101,7 +102,7 @@ Deno.serve(async (req) => {
       await adm.from("bpa_job_runs").update({ fin: new Date().toISOString(), duracion_ms: seg * 1000, costo_usd: Number(costo.toFixed(4)), tokens_entrada: entrada, tokens_salida: salida,
         estado: body.final ? "ok" : "en_curso",
         mensaje: `Conversación de voz · ${Math.max(1, Math.round(seg / 60))} min · ${consultas} consulta${consultas === 1 ? "" : "s"} al asesor`,
-        detalle: { ...(run.detalle || {}), uso: u, turnos: Number(body.turnos) || 0, consultas } }).eq("id", id);
+        detalle: { ...(run.detalle || {}), uso: u, turnos: Number(body.turnos) || 0, consultas, cortes: body.cortes || {} } }).eq("id", id);
       return json({ costo_usd: costo, gastado_mes: gastado, tope: cfg.limite_mensual_usd });
     }
     return json({ error: "Acción no válida." }, 400);

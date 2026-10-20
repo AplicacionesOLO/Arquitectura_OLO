@@ -45,7 +45,7 @@ export function AsesorVoz({ onConsultar, obtenerAdjuntos = () => [], avisos = []
   const registrar = useCallback(async (final = false) => {
     const x = r.current; if (!x.sesion) return;
     await supabase.functions.invoke("asesor-voz", { body:{ accion:"registrar", sesion_id:x.sesion.sesion_id, uso:x.uso,
-      duracion_s:(Date.now() - x.t0) / 1000, consultas:x.consultas, turnos:x.turnos, final } }).catch(() => {});
+      duracion_s:(Date.now() - x.t0) / 1000, consultas:x.consultas, turnos:x.turnos, cortes:x.cortes, final } }).catch(() => {});
   }, []);
 
   // Libera micrófono y conexión y deja registrado el uso final (sin tocar la pantalla)
@@ -124,6 +124,9 @@ export function AsesorVoz({ onConsultar, obtenerAdjuntos = () => [], avisos = []
       case "response.output_audio_transcript.done": case "response.audio_transcript.done": linea("asesor", ev.transcript); break;
       case "response.done": {
         x.respondiendo = false;
+        // respuestas que no terminaron: por el límite de largo o porque se detectó que hablaste (o ruido/eco)
+        const st = ev.response?.status, motivo = ev.response?.status_details?.reason;
+        if (st === "incomplete" || st === "cancelled") { const k = `${st}:${motivo || "?"}`; x.cortes[k] = (x.cortes[k] || 0) + 1; }
         if (x.hablarPendiente) { x.hablarPendiente = false; setTimeout(() => hablarAviso(), 300); }
         const u = ev.response?.usage, it = u?.input_token_details || {}, ot = u?.output_token_details || {}, cd = it.cached_tokens_details || {};
         if (u) {
@@ -146,7 +149,7 @@ export function AsesorVoz({ onConsultar, obtenerAdjuntos = () => [], avisos = []
   }, [herramienta, terminar, hablarAviso]);
 
   useEffect(() => {
-    const x = r.current; Object.assign(x, { uso: { ...VACIO }, consultas: 0, turnos: 0, cerrado: false });
+    const x = r.current; Object.assign(x, { uso: { ...VACIO }, consultas: 0, turnos: 0, cortes: {}, cerrado: false });
     let vivo = true;
     // arranque diferido: en el doble montaje de desarrollo el primero se cancela antes de abrir sesión
     const arranque = setTimeout(async () => {

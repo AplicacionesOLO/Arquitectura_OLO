@@ -18,7 +18,7 @@ export const sorterImgUrl = (name) => supabase.storage.from("Detalles_Porcesos")
 export const sflImg = (name) => privImg("softland-manual", name);
 export const hhImgUrl = (name) => supabase.storage.from("Detalles_Porcesos").getPublicUrl(`hh-manual/${name}`).data.publicUrl;
 
-const SIS = { eflow:"eFlow WMS", handheld:"Handheld RF", torre:"Torre de Control", sorter:"SORTER CLIRO", softland:"Softland ERP", apolo:"Apolo",
+const SIS = { eflow:"eFlow WMS", handheld:"Handheld RF", torre:"Torre de Control", sorter:"SORTER CLIRO", softland:"Softland ERP", apolo:"AppOLO",
   correo:"Correo", excel_drive:"Excel / Drive", fisico:"Acción física" };
 
 // Diapositivas de un proceso: una por paso (en orden). Si un paso de eFlow

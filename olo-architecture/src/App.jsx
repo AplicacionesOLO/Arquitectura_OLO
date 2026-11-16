@@ -24,6 +24,7 @@ const ProcesosOperativosView = vista("ProcesosOperativosView");
 const RelacionesSistemasView = vista("RelacionesSistemasView");
 const MonitorView = vista("MonitorView");
 const AsesorView = vista("AsesorView");
+const AppoloView = vista("AppoloView");
 
 const ADMIN_TAB = { id:"admin", label:"◆ Administración", sub:"Usuarios · Roles · Permisos del sistema" };
 
@@ -215,6 +216,7 @@ export default function SoftlandArchitectureMap() {
           {tab==="relaciones"   && <RelacionesSistemasView/>}
           {tab==="ecosystem"    && <EcosystemView   searchQuery={globalSearch}/>}
           {tab==="softland"     && <SoftlandView selected={slSel} setSelected={setSlSel} focus={focusFor("softland")}/>}
+          {tab==="appolo"       && <AppoloView focus={focusFor("appolo")}/>}
           {tab==="ops"          && <OpsView selected={opsSel} setSelected={setOpsSel} focus={focusFor("ops")}/>}
           {tab==="integrations" && <IntegrationsView searchQuery={globalSearch} focus={focusFor("integrations")}/>}
           {tab==="context"      && <ContextView/>}

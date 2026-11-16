@@ -25,6 +25,8 @@ const SCHEMA_TABLE_COUNTS = {
   softland_trexa: () => SFLTREXA_MOD.size,
   softland_prisma: () => SFLPRISMA_MOD.size,
   efw_config:  () => EFW_CONFIG_MOD.size,
+  appolo_fs:   () => APPOLO_SCHEMAS.appolo_fs.MOD.size,
+  appolo_sb:   () => APPOLO_SCHEMAS.appolo_sb.MOD.size,
 };
 // Mapa de arrays de integraciones por schema (no van al array global)
 const SCHEMA_ROWS = {
@@ -39,7 +41,10 @@ const SCHEMA_ROWS = {
   softland_sillaca: SFLSILLACA_INTEGRATIONS,
   softland_trexa: SFLTREXA_INTEGRATIONS,
   softland_prisma: SFLPRISMA_INTEGRATIONS,
+  appolo_fs:   APPOLO_SCHEMAS.appolo_fs.ROWS,
+  appolo_sb:   APPOLO_SCHEMAS.appolo_sb.ROWS,
 };
+import { APPOLO_SCHEMAS } from "../data/appolo_schemas.js";
 import { ModuleChip, StatusBadge } from "../components/ui.jsx";
 import { ERDiagram } from "../schemas/ERDiagram.jsx";
 import { ERSchemaView } from "../schemas/ERSchemaView.jsx";
@@ -284,7 +289,7 @@ export function IntegrationsView({ searchQuery="", focus=null }) {
     cat==="ve_cross" ? <CrossSchemaView/> :
 
     /* Schema ER views (sro / sco / efw / wmh_cr / ve schemas) */
-    (cat==="sro"||cat==="sco"||cat==="efw"||cat==="efw_config"||cat==="wmh_cr"||cat==="efwbeval"||cat==="efwfebeca"||cat==="efwsillaca"||cat==="efwwmh"||cat==="eintegra_ve"||cat==="softland_beval"||cat==="softland_febeca"||cat==="softland_sillaca"||cat==="softland_trexa"||cat==="softland_prisma")
+    (cat==="sro"||cat==="sco"||APPOLO_SCHEMAS[cat]||cat==="efw"||cat==="efw_config"||cat==="wmh_cr"||cat==="efwbeval"||cat==="efwfebeca"||cat==="efwsillaca"||cat==="efwwmh"||cat==="eintegra_ve"||cat==="softland_beval"||cat==="softland_febeca"||cat==="softland_sillaca"||cat==="softland_trexa"||cat==="softland_prisma")
       ? <ERSchemaView schema={cat} searchQuery={searchQuery} overrideRows={SCHEMA_ROWS[cat]||null} focusTable={focus?.cat===cat ? focus.table : null}/> : <>
 
     {cat!=="global" && <div style={{ background:CAT_META[cat].bg, border:`1px solid ${CAT_META[cat].border}`, borderLeft:`3px solid ${CAT_META[cat].color}`, borderRadius:8, padding:"10px 14px", marginBottom:14, fontSize:12, color:"#555", lineHeight:1.5 }}>

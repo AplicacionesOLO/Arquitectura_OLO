@@ -28,7 +28,7 @@ const SISTEMAS = {
   handheld:    { label: "Handheld RF",      color: "#0d9488" },
   torre:       { label: "Torre de Control", color: "#16a34a" },
   softland:    { label: "Softland ERP",     color: "#c0392b" },
-  apolo:       { label: "Apolo",            color: "#7c3aed" },
+  apolo:       { label: "AppOLO",           color: "#7c3aed" },
   sorter:      { label: "SORTER CLIRO",     color: "#ea580c" },
   correo:      { label: "Correo",           color: "#b45309" },
   excel_drive: { label: "Excel / Drive",    color: "#2563eb" },

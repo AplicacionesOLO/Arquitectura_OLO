@@ -15,7 +15,7 @@ export const SISTEMAS_WF = {
   torre:       { label:"Torre de Control", icono:"T",  color:"#16a34a", schema:"wmh_cr", ir:{ tab:"ops", view:"wmh" } },
   sorter:      { label:"SORTER CLIRO",     icono:"S",  color:"#ea580c", schema:null,     ir:{ tab:"ops", view:"sorter" } },
   softland:    { label:"Softland ERP",     icono:"SL", color:"#c0392b", schema:"softland", ir:{ tab:"softland" } },
-  apolo:       { label:"Apolo",            icono:"A",  color:"#7c3aed", schema:null,     ir:null },
+  apolo:       { label:"AppOLO",           icono:"A",  color:"#7c3aed", schema:null,     ir:{ tab:"appolo", view:"manual" } },
   correo:      { label:"Correo",           icono:"@",  color:"#b45309", schema:null,     ir:null },
   excel_drive: { label:"Excel / Drive",    icono:"X",  color:"#2563eb", schema:null,     ir:null },
   fisico:      { label:"Acción física",    icono:"✋", color:"#64748b", schema:null,     ir:null },

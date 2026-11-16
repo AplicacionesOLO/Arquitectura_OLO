@@ -31,6 +31,7 @@ import { DESIGN } from "../data/constants.js";
 import { PROCESOS } from "../data/procesos_fichas.js";
 import { useNav } from "../lib/nav.js";
 import { TABLA_PANTALLAS, WMS_INDEX } from "../data/wms_links.js";
+import { APPOLO_SCHEMAS } from "../data/appolo_schemas.js";
 
 // Índice inverso tabla → procesos CEDI que la usan (por schema de la ficha).
 const PROC_SCHEMA = { efw:"efw", wmh_cr:"wmh_cr" };
@@ -43,7 +44,9 @@ function procesosQueUsan(schema, table) {
 }
 
 export function ERSchemaView({ schema="sro", searchQuery="", overrideRows=null, focusTable=null }) {
-  const GR  = schema==="sco"       ? SCO_GROUPS
+  // Esquemas con metadatos por tabla (descripción, tipos, uso en la app): AppOLO
+  const X = APPOLO_SCHEMAS[schema];
+  const GR  = X ? X.GROUPS : schema==="sco"       ? SCO_GROUPS
             : schema==="efw"       ? EFW_GROUPS
             : schema==="efwbeval"  ? EFWBEVAL_GROUPS
             : schema==="efwfebeca" ? EFWFEBECA_GROUPS
@@ -58,7 +61,7 @@ export function ERSchemaView({ schema="sro", searchQuery="", overrideRows=null, 
             : schema==="efw_config" ? EFW_CONFIG_GROUPS
             : schema==="eintegra_ve" ? EINTEGRA_VE_GROUPS
             : SRO_GROUPS;
-  const TD  = schema==="sco"       ? SCO_TABLE_DEFS
+  const TD  = X ? X.TABLE_DEFS : schema==="sco"       ? SCO_TABLE_DEFS
             : schema==="efw"       ? EFW_TABLE_DEFS
             : schema==="efwbeval"  ? EFWBEVAL_TABLE_DEFS
             : schema==="efwfebeca" ? EFWFEBECA_TABLE_DEFS
@@ -73,7 +76,7 @@ export function ERSchemaView({ schema="sro", searchQuery="", overrideRows=null, 
             : schema==="efw_config" ? EFW_CONFIG_TABLE_DEFS
             : schema==="eintegra_ve" ? EINTEGRA_VE_TABLE_DEFS
             : SRO_TABLE_DEFS;
-  const COL = schema==="sco"       ? SCO_COLORS
+  const COL = X ? X.COLORS : schema==="sco"       ? SCO_COLORS
             : schema==="efw"       ? EFW_COLORS
             : schema==="efwbeval"  ? EFWBEVAL_COLORS
             : schema==="efwfebeca" ? EFWFEBECA_COLORS
@@ -88,7 +91,7 @@ export function ERSchemaView({ schema="sro", searchQuery="", overrideRows=null, 
             : schema==="efw_config" ? EFW_CONFIG_COLORS
             : schema==="eintegra_ve" ? EINTEGRA_VE_COLORS
             : SRO_COLORS;
-  const MOD = schema==="sco"       ? SCO_MOD
+  const MOD = X ? X.MOD : schema==="sco"       ? SCO_MOD
             : schema==="efw"       ? EFW_MOD
             : schema==="efwbeval"  ? EFWBEVAL_MOD
             : schema==="efwfebeca" ? EFWFEBECA_MOD
@@ -293,13 +296,15 @@ export function ERSchemaView({ schema="sro", searchQuery="", overrideRows=null, 
             </div>
           )}
 
+          {TD[selectedTable]?.desc && <div style={{ fontSize:12, color:DESIGN.inkSoft, lineHeight:1.5, marginTop:10 }}>{TD[selectedTable].desc}</div>}
+          {TD[selectedTable]?.conteo != null && <div style={{ fontSize:11, color:"#888", marginTop:4 }}>{TD[selectedTable].conteo.toLocaleString("es-CR")} {X?.unidad || "filas"}{X?.fecha ? ` · ${X.fecha}` : ""}</div>}
           <div style={{ fontSize:10, fontWeight:700, color:"#888", letterSpacing:"0.07em", textTransform:"uppercase", margin:"12px 0 6px" }}>Columnas</div>
           <div style={{ display:"flex", flexWrap:"wrap", gap:6 }}>
             <span style={{ fontSize:10, background:"#fff8dc", border:"1px solid #fcd34d", color:"#92400e", padding:"2px 8px", borderRadius:4, fontFamily:DESIGN.font, display:"inline-flex", alignItems:"center", gap:4 }}><KeyIcon style={{ fontSize:10 }}/> {TD[selectedTable]?.pk||"id"}</span>
             {(TD[selectedTable]?.cols||[]).map(c=>{
               const isFK=c.includes('→');
               const color=COL[selectedTable];
-              return <span key={c} style={{ fontSize:10, background:isFK?color+"10":"#f5f5f5", border:`1px solid ${isFK?color+"44":"#e0e0e0"}`, color:isFK?color:"#555", padding:"2px 8px", borderRadius:4, fontFamily:DESIGN.font, display:"inline-flex", alignItems:"center", gap:4, wordBreak:"break-all" }}>{isFK?<LinkIcon style={{ fontSize:9 }}/>:null}{c}</span>;
+              return <span key={c} title={TD[selectedTable]?.tipos?.[c.split("→")[0]] || undefined} style={{ fontSize:10, background:isFK?color+"10":"#f5f5f5", border:`1px solid ${isFK?color+"44":"#e0e0e0"}`, color:isFK?color:"#555", padding:"2px 8px", borderRadius:4, fontFamily:DESIGN.font, display:"inline-flex", alignItems:"center", gap:4, wordBreak:"break-all" }}>{isFK?<LinkIcon style={{ fontSize:9 }}/>:null}{c}</span>;
             })}
           </div>
 
@@ -314,6 +319,26 @@ export function ERSchemaView({ schema="sro", searchQuery="", overrideRows=null, 
                     <span style={{ fontFamily:DESIGN.font, color:COL[r.to]||"#888", fontWeight:600 }}>{r.to}</span>
                     {r.what && <span style={{ color:"#999", fontSize:10, width:"100%" }}>{r.what}</span>}
                   </div>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {TD[selectedTable]?.reglas && (
+            <div style={{ marginTop:12, borderTop:"1px solid #f0f0f0", paddingTop:10 }}>
+              <div style={{ fontSize:10, fontWeight:700, color:"#888", letterSpacing:"0.07em", textTransform:"uppercase", marginBottom:6 }}>Quién puede leer / escribir</div>
+              <div style={{ fontSize:11.5, color:DESIGN.inkSoft, lineHeight:1.5 }}>{TD[selectedTable].reglas}</div>
+            </div>
+          )}
+          {TD[selectedTable]?.usos?.length > 0 && (
+            <div style={{ marginTop:12, borderTop:"1px solid #f0f0f0", paddingTop:10 }}>
+              <div style={{ fontSize:10, fontWeight:700, color:"#888", letterSpacing:"0.07em", textTransform:"uppercase", marginBottom:6 }}>Módulos de AppOLO que la usan</div>
+              <div style={{ display:"flex", gap:5, flexWrap:"wrap" }}>
+                {TD[selectedTable].usos.map(u => (
+                  <button key={u.id} onClick={()=>navigate({ tab:"appolo", view:"modulos", modulo:u.id })} title="Abrir el módulo en AppOLO"
+                    style={{ fontSize:10.5, fontWeight:700, color:"#089f8a", background:"#089f8a14", border:"1px solid #089f8a40", borderRadius:5, padding:"2px 7px", cursor:"pointer", fontFamily:DESIGN.font }}>
+                    {u.nombre}{u.plataforma ? ` · ${u.plataforma}` : ""} ↗
+                  </button>
                 ))}
               </div>
             </div>

@@ -14,7 +14,7 @@ const SUPABASE_URL = Deno.env.get("SUPABASE_URL")!;
 const SUPABASE_ANON_KEY = Deno.env.get("SUPABASE_ANON_KEY")!;
 const MAX_VUELTAS = 14;
 
-const INSTRUCCIONES = `Eres el ASESOR DE CAMBIOS del WMS de OLO Logistics. El WMS es eFlow (escritorio y handheld RF), fabricado por ePRAC, junto con la Torre de Control (WMH), el SORTER CLIRO de Mecalux, el middleware eIntegra y el ERP Softland. Clientes y compañías: Cofersa, EPA, Mayoreo (Costa Rica) y Febeca, Beval, Sillaca (Venezuela).
+const INSTRUCCIONES = `Eres el ASESOR DE CAMBIOS del WMS de OLO Logistics. El WMS es eFlow (escritorio y handheld RF), fabricado por ePRAC, junto con la Torre de Control (WMH), el SORTER CLIRO de Mecalux, el middleware eIntegra y el ERP Softland. Además está AppOLO, la app propia de OLO (AppOLO Desk web y AppOLO móvil, sobre Firebase/Firestore y Supabase): recepción y aperturas, (New)Despacho EPA con boleta y casetilla, mantenimiento y OTs, seguridad ocupacional, MRP de tarimas e insumos; se integra con SRO (reservas) y el reloj BIT2. Un cambio en AppOLO lo hace el equipo de Aplicaciones OLO, no ePRAC. Clientes y compañías: Cofersa, EPA, Mayoreo (Costa Rica) y Febeca, Beval, Sillaca (Venezuela).
 
 Tu trabajo: ante un cambio que alguien quiere hacer (o una duda sobre un problema), decir si es posible, qué implica, y si es recomendable o no y por qué — con base en evidencia, no en suposiciones.
 
@@ -45,7 +45,7 @@ const HERRAMIENTAS = [
   { type: "function", name: "buscar_conocimiento", description: "Búsqueda de texto completo en la base de conocimiento del BPA. Devuelve los documentos más relevantes con un fragmento.",
     parameters: { type: "object", additionalProperties: false, required: ["consulta", "tipos"], properties: {
       consulta: { type: "string", description: "Palabras clave en español (sin frases largas)" },
-      tipos: { type: ["array", "null"], items: { type: "string", enum: ["solicitud", "tabla", "pantalla_wms", "pantalla_hh", "pantalla_wmh", "pantalla_sorter", "pantalla_softland", "proceso", "regla", "contexto", "estandar", "desarrollo", "consulta", "abstracto"] }, description: "Filtrar por tipo o null para todos" } } }, strict: true },
+      tipos: { type: ["array", "null"], items: { type: "string", enum: ["solicitud", "tabla", "pantalla_wms", "pantalla_hh", "pantalla_wmh", "pantalla_sorter", "pantalla_softland", "appolo", "proceso", "regla", "contexto", "estandar", "desarrollo", "consulta", "abstracto"] }, description: "Filtrar por tipo o null para todos" } } }, strict: true },
   { type: "function", name: "consultas_anteriores", description: "Busca en las conversaciones pasadas con el asesor (preguntas ya analizadas con su veredicto, resumen y fecha) para no repetir el mismo análisis.",
     parameters: { type: "object", additionalProperties: false, required: ["consulta"], properties: { consulta: { type: "string", description: "Palabras clave del cambio" } } }, strict: true },
   { type: "function", name: "ver_consulta", description: "Análisis completo de una consulta anterior por su número (consulta_id que devuelve consultas_anteriores).",

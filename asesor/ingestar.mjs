@@ -420,6 +420,39 @@ add("contexto", "clientes", "Clientes y compañías", CTX.CLIENTES.map(c => JSON
 add("contexto", "brechas", "Brechas conocidas del BPA", GAPS.join("\n"));
 (CTX.EXTENSION_EFLOW || []).forEach((x, i) => add("contexto", `ext-eflow-${i}`, "Punto de extensión / configuración de eFlow", JSON.stringify(x)));
 
+// AppOLO (Desk y móvil): módulos, procesos, manual de uso, funciones, integraciones y sus datos
+const { APPOLO } = await imp("appolo.js");
+const { APPOLO_SCHEMAS } = await imp("appolo_schemas.js");
+const MANUAL_APPOLO = JSON.parse(fs.readFileSync(path.join(DATA, "appolo_manual.json"), "utf8"));
+const lista = (k, v) => v?.length ? `${k}: ${v.join(", ")}` : null;
+for (const a of APPOLO.areas) for (const m of a.modulos) add("appolo", `modulo:${m.id}`, `AppOLO › ${a.nombre} › ${m.nombre}`, [
+  `Plataforma: ${{ desk: "AppOLO Desk (web)", movil: "AppOLO móvil", ambas: "Desk y móvil" }[m.plataforma] || m.plataforma}. Área: ${a.nombre}.`, m.que_hace,
+  lista("Rutas en Desk", m.rutas_desk), lista("Pantallas móviles", m.pantallas_movil), lista("Roles y permisos", m.roles_permisos),
+  lista("Firestore", m.datos?.firestore), lista("Supabase", m.datos?.supabase), lista("Otros sistemas", m.datos?.externos), lista("Estados", m.estados),
+].filter(Boolean).join("\n"), { area: a.id, plataforma: m.plataforma });
+for (const p of APPOLO.procesos) add("appolo", `proceso:${p.id}`, `AppOLO · proceso de punta a punta · ${p.nombre}`,
+  p.pasos.map(s => `${s.n}. [${s.quien} · ${s.plataforma || ""} · ${s.pantalla || ""}] ${s.accion} → ${s.dato || ""}${s.sistema_externo ? ` (${s.sistema_externo})` : ""}`).join("\n"));
+const textoHtml = h => h.replace(/<(script|style)[\s\S]*?<\/\1>/g, " ").replace(/<\/(p|li|h\d|tr|div)>/g, "\n").replace(/<[^>]+>/g, " ")
+  .replace(/&nbsp;/g, " ").replace(/&amp;/g, "&").replace(/[ \t]+/g, " ").replace(/\s*\n\s*/g, "\n").trim();
+for (const m of MANUAL_APPOLO.modulos) add("appolo", `manual:${m.id}`, `AppOLO móvil · manual de uso · ${m.titulo}`,
+  [m.nota, m.puntos.length && `Resumen: ${m.puntos.join(" · ")}`, m.aviso && `Cuidado: ${m.aviso}`, textoHtml(m.html)].filter(Boolean).join("\n").slice(0, 60000), { manual: m.id });
+add("appolo", "integraciones", "AppOLO · integraciones con otros sistemas", APPOLO.integraciones.map(i => `${i.con} (${i.direccion}): ${i.que}`).join("\n"));
+add("appolo", "permisos", "AppOLO · roles, permisos y multi-empresa", [APPOLO.tenants, ...APPOLO.roles.map(r => `Rol ${r.rol}: ${r.alcance}`), ...APPOLO.permisos.map(p => `Permiso ${p.clave}: ${p.que_habilita}`)].join("\n"));
+add("appolo", "hallazgos", "AppOLO · hallazgos del mapeo (16/11/2026)", APPOLO.notas.join("\n"));
+add("appolo", "glosario", "AppOLO · glosario", APPOLO.glosario.map(g => `${g.termino}: ${g.significado}`).join("\n"));
+add("appolo", "linaje", "AppOLO · campos que apuntan a otras bases (SRO, Supabase, BIT2)", APPOLO.cruces.map(c => `${c.de} → ${c.a}`).join("\n"));
+const FA = APPOLO.funciones;
+for (const f of FA.cloud) add("appolo", `cloud:${f.nombre}`, `AppOLO · Cloud Function ${f.nombre} (${f.repo})`, [`Tipo: ${f.tipo}.`, f.que_hace, lista("Lee", f.lee), lista("Escribe", f.escribe), lista("Otros sistemas", f.externos)].filter(Boolean).join("\n"));
+for (const f of FA.sql) add("appolo", `sql:${f.nombre}:${f.args}`, `AppOLO · función Supabase ${f.nombre}(${f.args})`, [`Devuelve: ${f.retorna}.`, f.que_hace, lista("Tablas", f.tablas), lista("Se llama desde", f.llamada_desde)].filter(Boolean).join("\n"));
+for (const tr of FA.triggers) add("appolo", `trigger:${tr.tabla}:${tr.nombre}`, `AppOLO · trigger ${tr.nombre} en ${tr.tabla}`, `${tr.evento}. ${tr.que_hace || ""}`);
+for (const e of FA.edge) add("appolo", `edge:${e.nombre}`, `AppOLO · Edge Function ${e.nombre}`, [e.que_hace, lista("Tablas", e.tablas), lista("Otros sistemas", e.externos)].filter(Boolean).join("\n"));
+if (FA.bit2) add("appolo", "bit2-api", "AppOLO · bit2-api (reloj BIT2, horas extra)", [FA.bit2.que_es, ...FA.bit2.endpoints.map(e => `${e.metodo} ${e.ruta}: ${e.que_hace}`), ...FA.bit2.sql_server.map(o => `SQL Server ${o.objeto} (${o.tipo}): ${o.uso}`)].filter(Boolean).join("\n"));
+for (const [cat, s] of Object.entries(APPOLO_SCHEMAS)) for (const [T, d] of Object.entries(s.TABLE_DEFS)) add("tabla", `${cat}:${T}`, `Tabla ${T} (${s.titulo})`, [
+  d.desc, `Grupo: ${s.GROUPS[d.grupo]?.label}. ${d.conteo != null ? `${d.conteo} ${s.unidad}.` : ""} Llave: ${d.pk}.`,
+  `Campos:\n${[d.pk, ...d.cols].map(c => { const n = c.split("→")[0]; return `- ${c}${d.tipos?.[n] ? ` (${d.tipos[n]})` : ""}`; }).join("\n")}`,
+  d.usos?.length && `Módulos de AppOLO que la usan: ${d.usos.map(u => `${u.nombre} (${u.plataforma})`).join(", ")}`,
+].filter(Boolean).join("\n"), { sistema: "AppOLO", esquema: cat });
+
 // se reemplaza la base de conocimiento generada (las solicitudes se re-generan arriba)
 const unicos = [...new Map(docs.map(d => [d.id, d])).values()];
 // el conocimiento abstracto lo alimenta el BPA (asesor-abstracto): no se borra aquí

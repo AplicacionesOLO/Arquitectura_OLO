@@ -29,8 +29,9 @@ import { SFLTREXA_TABLE_DEFS } from "../data/softland_trexa_ve.js";
 import { SFLPRISMA_TABLE_DEFS } from "../data/softland_prisma_ve.js";
 import { EINTEGRA_VE_TABLE_DEFS } from "../data/eintegra_ve.js";
 import { EFW_CONFIG_TABLE_DEFS } from "../data/efw_config.js";
+import { APPOLO_SCHEMAS } from "../data/appolo_schemas.js";
 
-const CR_CATS = ["efw_config", "sro", "sco", "efw", "wmh_cr"];
+const CR_CATS = ["efw_config", "sro", "sco", "efw", "wmh_cr", "appolo_fs", "appolo_sb"];
 const WMS_VE_CATS = ["efwbeval", "efwfebeca", "efwsillaca", "efwwmh"];
 const ERP_VE_CATS = ["softland_beval", "softland_febeca", "softland_sillaca", "softland_trexa", "softland_prisma"];
 const SCHEMA_ER_CATS = [...CR_CATS, ...WMS_VE_CATS, ...ERP_VE_CATS, "eintegra_ve"]; // ve_cross/ve_global no son TABLE_DEFS de un solo schema
@@ -41,6 +42,7 @@ const TD_BY_CAT = {
   efwbeval: EFWBEVAL_TABLE_DEFS, efwfebeca: EFWFEBECA_TABLE_DEFS, efwsillaca: EFWSILLACA_TABLE_DEFS, efwwmh: EFWWMH_TABLE_DEFS,
   softland_beval: SFLBEVAL_TABLE_DEFS, softland_febeca: SFLFEBECA_TABLE_DEFS, softland_sillaca: SFLSILLACA_TABLE_DEFS,
   softland_trexa: SFLTREXA_TABLE_DEFS, softland_prisma: SFLPRISMA_TABLE_DEFS, eintegra_ve: EINTEGRA_VE_TABLE_DEFS,
+  appolo_fs: APPOLO_SCHEMAS.appolo_fs.TABLE_DEFS, appolo_sb: APPOLO_SCHEMAS.appolo_sb.TABLE_DEFS,
 };
 
 function tableCount(cat) { return Object.keys(TD_BY_CAT[cat] || {}).length; }

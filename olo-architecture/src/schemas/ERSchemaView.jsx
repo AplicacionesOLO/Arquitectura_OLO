@@ -335,7 +335,7 @@ export function ERSchemaView({ schema="sro", searchQuery="", overrideRows=null, 
               <div style={{ fontSize:10, fontWeight:700, color:"#888", letterSpacing:"0.07em", textTransform:"uppercase", marginBottom:6 }}>Módulos de AppOLO que la usan</div>
               <div style={{ display:"flex", gap:5, flexWrap:"wrap" }}>
                 {TD[selectedTable].usos.map(u => (
-                  <button key={u.id} onClick={()=>navigate({ tab:"appolo", view:"modulos", modulo:u.id })} title="Abrir el módulo en AppOLO"
+                  <button key={u.id} onClick={()=>navigate({ tab:"ops", view:"appolo", sub:"modulos", modulo:u.id })} title="Abrir el módulo en Operación › AppOLO"
                     style={{ fontSize:10.5, fontWeight:700, color:"#089f8a", background:"#089f8a14", border:"1px solid #089f8a40", borderRadius:5, padding:"2px 7px", cursor:"pointer", fontFamily:DESIGN.font }}>
                     {u.nombre}{u.plataforma ? ` · ${u.plataforma}` : ""} ↗
                   </button>

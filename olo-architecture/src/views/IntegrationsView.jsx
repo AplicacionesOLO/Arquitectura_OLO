@@ -25,8 +25,6 @@ const SCHEMA_TABLE_COUNTS = {
   softland_trexa: () => SFLTREXA_MOD.size,
   softland_prisma: () => SFLPRISMA_MOD.size,
   efw_config:  () => EFW_CONFIG_MOD.size,
-  appolo_fs:   () => APPOLO_SCHEMAS.appolo_fs.MOD.size,
-  appolo_sb:   () => APPOLO_SCHEMAS.appolo_sb.MOD.size,
 };
 // Mapa de arrays de integraciones por schema (no van al array global)
 const SCHEMA_ROWS = {
@@ -41,10 +39,8 @@ const SCHEMA_ROWS = {
   softland_sillaca: SFLSILLACA_INTEGRATIONS,
   softland_trexa: SFLTREXA_INTEGRATIONS,
   softland_prisma: SFLPRISMA_INTEGRATIONS,
-  appolo_fs:   APPOLO_SCHEMAS.appolo_fs.ROWS,
-  appolo_sb:   APPOLO_SCHEMAS.appolo_sb.ROWS,
 };
-import { APPOLO_SCHEMAS } from "../data/appolo_schemas.js";
+import { AppoloFunciones } from "./Appolo.jsx";
 import { ModuleChip, StatusBadge } from "../components/ui.jsx";
 import { ERDiagram } from "../schemas/ERDiagram.jsx";
 import { ERSchemaView } from "../schemas/ERSchemaView.jsx";
@@ -98,10 +94,11 @@ const VE_DIRECT_CATS = ["eintegra_ve","ve_cross"];
 const VE_CATS = ["ve_global", ...WMS_VE_CATS, ...ERP_VE_CATS, ...VE_DIRECT_CATS];
 // Todo lo que no es Venezuela se agrupa bajo Costa Rica (mismo patrón de
 // grupo colapsable), con su propio "Global · Todos" (el ya existente "global").
-const CR_CATS = Object.keys(CAT_META).filter(k => !VE_CATS.includes(k));
+// Los esquemas de AppOLO (appolo_*) viven en Relaciones de sistemas, no aquí.
+const CR_CATS = Object.keys(CAT_META).filter(k => !VE_CATS.includes(k) && !k.startsWith("appolo_"));
 
 export function IntegrationsView({ searchQuery="", focus=null }) {
-  const [mainView, setMainView] = useState("modulos"); // "modulos" | "backbone"
+  const [mainView, setMainView] = useState(focus?.view === "appolo" ? "appolo" : "modulos"); // "modulos" | "backbone" | "appolo"
   const [cat, setCat] = useState("global");
   const [fFrom, setFFrom] = useState("*");
   const [fTo, setFTo] = useState("*");
@@ -116,7 +113,7 @@ export function IntegrationsView({ searchQuery="", focus=null }) {
   useEffect(()=>{ if(searchQuery) setFWhat(searchQuery); }, [searchQuery]);
   // Foco desde otro módulo (ej. ficha de proceso): abre el schema y la tabla.
   useEffect(()=>{
-    if (focus?.view === "backbone") { setMainView("backbone"); return; }
+    if (focus?.view === "backbone" || focus?.view === "appolo") { setMainView(focus.view); return; }
     if (!focus?.cat) return;
     setMainView("modulos"); setCat(focus.cat);
     if (VE_CATS.includes(focus.cat)) setVeExpanded(true); else setCrExpanded(true);
@@ -143,13 +140,13 @@ export function IntegrationsView({ searchQuery="", focus=null }) {
     {/* Vista: Integraciones de módulos (existente) vs Backbone SQL (homólogo
         de "Ecosistema › Integraciones" en BPA Mayoreo — datos propios de OLO) */}
     <div style={{ display:"flex", gap:6, marginBottom:16 }}>
-      {[["modulos","Integraciones de módulos"],["backbone","Backbone SQL"]].map(([id,label]) => {
+      {[["modulos","Integraciones de módulos"],["backbone","Backbone SQL"],["appolo","AppOLO · procedimientos y funciones"]].map(([id,label]) => {
         const active = mainView===id;
         return <button key={id} onClick={()=>setMainView(id)} style={{ padding:"7px 16px", borderRadius:8, border:`1px solid ${active?DESIGN.ink:DESIGN.border}`, background:active?DESIGN.ink:"#fff", color:active?"#fff":DESIGN.inkSoft, fontWeight:active?700:400, fontSize:13, cursor:"pointer", fontFamily:DESIGN.font }}>{label}</button>;
       })}
     </div>
 
-    {mainView==="backbone" ? <SqlBackboneView/> : <div style={{ display:"flex", gap:20, alignItems:"flex-start" }}>
+    {mainView==="backbone" ? <SqlBackboneView/> : mainView==="appolo" ? <AppoloFunciones/> : <div style={{ display:"flex", gap:20, alignItems:"flex-start" }}>
     {/* Submenú lateral de categorías */}
     <nav style={{ width:215, minWidth:215, background:"#fff", border:"1px solid #e0e0e0", borderRadius:10, overflow:"hidden", flexShrink:0, position:"sticky", top:20 }}>
       <div style={{ padding:"10px 14px", borderBottom:"1px solid #f0f0f0", background:"#fafafa", fontSize:10, fontWeight:700, color:"#888", letterSpacing:"0.08em", textTransform:"uppercase" }}>Categoría</div>
@@ -289,7 +286,7 @@ export function IntegrationsView({ searchQuery="", focus=null }) {
     cat==="ve_cross" ? <CrossSchemaView/> :
 
     /* Schema ER views (sro / sco / efw / wmh_cr / ve schemas) */
-    (cat==="sro"||cat==="sco"||APPOLO_SCHEMAS[cat]||cat==="efw"||cat==="efw_config"||cat==="wmh_cr"||cat==="efwbeval"||cat==="efwfebeca"||cat==="efwsillaca"||cat==="efwwmh"||cat==="eintegra_ve"||cat==="softland_beval"||cat==="softland_febeca"||cat==="softland_sillaca"||cat==="softland_trexa"||cat==="softland_prisma")
+    (cat==="sro"||cat==="sco"||cat==="efw"||cat==="efw_config"||cat==="wmh_cr"||cat==="efwbeval"||cat==="efwfebeca"||cat==="efwsillaca"||cat==="efwwmh"||cat==="eintegra_ve"||cat==="softland_beval"||cat==="softland_febeca"||cat==="softland_sillaca"||cat==="softland_trexa"||cat==="softland_prisma")
       ? <ERSchemaView schema={cat} searchQuery={searchQuery} overrideRows={SCHEMA_ROWS[cat]||null} focusTable={focus?.cat===cat ? focus.table : null}/> : <>
 
     {cat!=="global" && <div style={{ background:CAT_META[cat].bg, border:`1px solid ${CAT_META[cat].border}`, borderLeft:`3px solid ${CAT_META[cat].color}`, borderRadius:8, padding:"10px 14px", marginBottom:14, fontSize:12, color:"#555", lineHeight:1.5 }}>

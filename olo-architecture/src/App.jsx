@@ -24,7 +24,6 @@ const ProcesosOperativosView = vista("ProcesosOperativosView");
 const RelacionesSistemasView = vista("RelacionesSistemasView");
 const MonitorView = vista("MonitorView");
 const AsesorView = vista("AsesorView");
-const AppoloView = vista("AppoloView");
 
 const ADMIN_TAB = { id:"admin", label:"◆ Administración", sub:"Usuarios · Roles · Permisos del sistema" };
 
@@ -213,10 +212,9 @@ export default function SoftlandArchitectureMap() {
           {tab==="infra"        && <OLOArchView     searchQuery={globalSearch}/>}
           {tab==="olo-arch"     && <ProcesosOperativosView onNavigate={navigate} focusCodigo={focusFor("olo-arch")?.codigo} focusSilo={focusFor("olo-arch")?.silo} focusSeq={focusFor("olo-arch")?.n}/>}
           {tab==="workflows"    && <WorkflowsView focus={focusFor("workflows")}/>}
-          {tab==="relaciones"   && <RelacionesSistemasView/>}
+          {tab==="relaciones"   && <RelacionesSistemasView focus={focusFor("relaciones")}/>}
           {tab==="ecosystem"    && <EcosystemView   searchQuery={globalSearch}/>}
           {tab==="softland"     && <SoftlandView selected={slSel} setSelected={setSlSel} focus={focusFor("softland")}/>}
-          {tab==="appolo"       && <AppoloView focus={focusFor("appolo")}/>}
           {tab==="ops"          && <OpsView selected={opsSel} setSelected={setOpsSel} focus={focusFor("ops")}/>}
           {tab==="integrations" && <IntegrationsView searchQuery={globalSearch} focus={focusFor("integrations")}/>}
           {tab==="context"      && <ContextView/>}

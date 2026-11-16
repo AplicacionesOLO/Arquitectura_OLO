@@ -1,6 +1,6 @@
 // ═══════════════════════════════════════════════════════════════════════════
 // VISTA · Manual de uso de AppOLO móvil (9.3.3 · bodega CLIRO) — dentro de la
-// pestaña AppOLO. El contenido sale del manual de capacitación (13/11/2026) y
+// Operación › AppOLO. El contenido sale del manual de capacitación (13/11/2026) y
 // de la presentación Manuales_AppOLO_CLIRO.pptx: un menú igual al inicio de la
 // app y, por módulo, su manual con pantallas reales (nombres tapados).
 // Las capturas viven en el bucket PRIVADO appolo-manual y se firman al mostrar.

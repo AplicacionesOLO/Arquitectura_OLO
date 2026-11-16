@@ -30,6 +30,7 @@ import { SFLPRISMA_TABLE_DEFS } from "../data/softland_prisma_ve.js";
 import { EINTEGRA_VE_TABLE_DEFS } from "../data/eintegra_ve.js";
 import { EFW_CONFIG_TABLE_DEFS } from "../data/efw_config.js";
 import { APPOLO_SCHEMAS } from "../data/appolo_schemas.js";
+import { AppoloDatos } from "./Appolo.jsx";
 
 const CR_CATS = ["efw_config", "sro", "sco", "efw", "wmh_cr", "appolo_fs", "appolo_sb"];
 const WMS_VE_CATS = ["efwbeval", "efwfebeca", "efwsillaca", "efwwmh"];
@@ -89,7 +90,7 @@ const Breadcrumb = ({ parts }) => <div style={{ display:"flex", alignItems:"cent
   </span>)}
 </div>;
 
-export function RelacionesSistemasView() {
+export function RelacionesSistemasView({ focus = null }) {
   const [modo, setModo] = useState("proceso"); // "proceso" | "buscar"
   const [panelView, setPanelView] = useState("proceso"); // "directorio" | "proceso"
   const [panelCollapsed, setPanelCollapsed] = useState(false);
@@ -100,6 +101,10 @@ export function RelacionesSistemasView() {
   const [erpVeExpanded, setErpVeExpanded] = useState(false);
   const [query, setQuery] = useState("");
   const [focusTable, setFocusTable] = useState(null);
+  const [vistaAppolo, setVistaAppolo] = useState("er"); // AppOLO: "er" | "lista"
+  // Foco desde otro módulo (p. ej. un módulo de AppOLO): abre el esquema y la tabla
+  const [focoVisto, setFocoVisto] = useState(null);
+  if (focus && focus !== focoVisto) { setFocoVisto(focus); if (focus.cat) { setCat(focus.cat); setFocusTable(focus.table || null); setModo("proceso"); setVistaAppolo("er"); setCrExpanded(true); } }
   const [fullscreen, setFullscreen] = useState(false);
   const containerRef = useRef(null);
 
@@ -272,8 +277,14 @@ export function RelacionesSistemasView() {
           {cat === "ve_global" ? <VeGlobalSummary onNavigate={setCat}/>
             : cat === "ve_cross" ? <CrossSchemaView/>
             : <>
-                <div style={{ fontSize:12, color:DESIGN.muted, marginBottom:10 }}>Diagrama ER · {tableCount(cat)} tablas</div>
-                <ERSchemaView schema={cat} focusTable={focusTable}/>
+                <div style={{ display:"flex", alignItems:"center", gap:8, flexWrap:"wrap", marginBottom:10 }}>
+                  <span style={{ fontSize:12, color:DESIGN.muted }}>{APPOLO_SCHEMAS[cat] ? APPOLO_SCHEMAS[cat].subtitulo : `Diagrama ER · ${tableCount(cat)} tablas`}</span>
+                  {APPOLO_SCHEMAS[cat] && [["er", "Diagrama y relaciones"], ["lista", cat === "appolo_fs" ? "Lista y linaje con otras bases" : "Lista de tablas"]].map(([k, l]) =>
+                    <button key={k} onClick={() => setVistaAppolo(k)} style={{ fontSize:11.5, padding:"3px 10px", borderRadius:6, border:`1px solid ${vistaAppolo === k ? DESIGN.ink : DESIGN.border}`, background:vistaAppolo === k ? DESIGN.ink : "#fff", color:vistaAppolo === k ? "#fff" : DESIGN.inkSoft, cursor:"pointer", fontFamily:DESIGN.font }}>{l}</button>)}
+                </div>
+                {APPOLO_SCHEMAS[cat] && vistaAppolo === "lista"
+                  ? <AppoloDatos cat={cat} onTabla={n => { setFocusTable(n); setVistaAppolo("er"); }}/>
+                  : <ERSchemaView schema={cat} focusTable={focusTable}/>}
               </>}
         </div>
       </div>

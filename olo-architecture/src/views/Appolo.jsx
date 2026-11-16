@@ -1,10 +1,12 @@
 // ═══════════════════════════════════════════════════════════════════════════
 // VISTA · AppOLO — la app propia de OLO: AppOLO Desk (web) y AppOLO móvil.
-// Áreas y módulos (qué hace cada uno, en qué plataforma, con qué datos y
-// permisos), el manual de uso del móvil, los procesos de punta a punta, los
-// datos (Firestore oloos-bd y Supabase AppOLO, con su ER en Integraciones),
-// funciones del servidor e integraciones. Datos: appolo.js / appolo_schemas.js,
-// generados del código de ambos repos y de las bases en vivo.
+// Se reparte en tres lugares del BPA:
+// · Operación › AppOLO (AppoloOperacion): áreas y módulos, manual de uso del
+//   móvil, procesos de punta a punta, integraciones con otros sistemas, hallazgos
+// · Integraciones › AppOLO (AppoloFunciones): procedimientos y funciones
+// · Relaciones de sistemas (AppoloDatos): tablas, colecciones y linaje
+// Datos: appolo.js / appolo_schemas.js, generados del código de ambos repos y
+// de las bases en vivo.
 // ═══════════════════════════════════════════════════════════════════════════
 import { useState } from "react";
 import { APPOLO } from "../data/appolo.js";
@@ -44,17 +46,16 @@ function Chips({ items, color, onClick }) {
   })}</div>;
 }
 
-export function AppoloView({ focus }) {
-  const [vista, setVista] = useState(focus?.view || "modulos");
+export function AppoloOperacion({ focus }) {
+  const [vista, setVista] = useState(focus?.sub || "modulos");
   const [modulo, setModulo] = useState(focus?.modulo || null);
   const [manualId, setManualId] = useState(focus?.manual || null);
   const [focoVisto, setFocoVisto] = useState(focus);
-  if (focus !== focoVisto) { setFocoVisto(focus); if (focus?.view) setVista(focus.view); if (focus?.modulo) setModulo(focus.modulo); if (focus?.manual !== undefined) setManualId(focus.manual); }
+  if (focus !== focoVisto) { setFocoVisto(focus); if (focus?.sub) setVista(focus.sub); if (focus?.modulo) setModulo(focus.modulo); if (focus?.manual !== undefined) setManualId(focus.manual); }
   const abrirManual = id => { setManualId(id); setVista("manual"); };
   const nMod = APPOLO.areas.reduce((n, a) => n + a.modulos.length, 0);
-  const fs = APPOLO_SCHEMAS.appolo_fs, sb = APPOLO_SCHEMAS.appolo_sb;
   const TABS = [["modulos", `Áreas y módulos · ${nMod}`], ["manual", `Manual de uso (móvil) · ${APPOLO_MANUAL.modulos.length}`], ["procesos", `Procesos de punta a punta · ${APPOLO.procesos.length}`],
-    ["datos", `Datos · ${fs ? fs.MOD.size : 0} colecciones · ${sb ? sb.MOD.size : 0} tablas`], ["funciones", "Funciones del servidor"], ["integraciones", `Integraciones · ${APPOLO.integraciones.length}`], ["hallazgos", "Hallazgos"]];
+    ["integraciones", `Integraciones · ${APPOLO.integraciones.length}`], ["hallazgos", "Hallazgos"]];
   return <div>
     <Encabezado/>
     <div style={{ display:"flex", gap:6, flexWrap:"wrap", margin:"14px 0 16px" }}>
@@ -64,8 +65,6 @@ export function AppoloView({ focus }) {
     {vista === "modulos" ? <Modulos sel={modulo} setSel={setModulo} abrirManual={abrirManual}/>
       : vista === "manual" ? <AppoloManualView moduloId={manualId} setModuloId={setManualId}/>
       : vista === "procesos" ? <Procesos abrirManual={abrirManual}/>
-      : vista === "datos" ? <Datos/>
-      : vista === "funciones" ? <Funciones/>
       : vista === "integraciones" ? <Integraciones/>
       : <Hallazgos abrirManual={abrirManual}/>}
   </div>;
@@ -91,7 +90,7 @@ function Modulos({ sel, setSel, abrirManual }) {
   const A = APPOLO.areas.find(a => a.id === area);
   const mods = A.modulos.filter(m => plat === "*" || m.plataforma === plat || m.plataforma === "ambas");
   const m = A.modulos.find(x => x.id === sel);
-  const irEsquema = d => navigate({ tab:"integrations", cat:d.cat, table:d.table });
+  const irEsquema = d => navigate({ tab:"relaciones", cat:d.cat, table:d.table });
   return <div style={{ display:"flex", gap:14, alignItems:"flex-start", flexWrap:"wrap" }}>
     <nav style={{ width:230, flexShrink:0, background:"#fff", border:`1px solid ${DESIGN.border}`, borderRadius:10, overflow:"hidden" }}>
       {APPOLO.areas.map(a => { const on = a.id === area;
@@ -162,21 +161,20 @@ function Procesos({ abrirManual }) {
   </div>;
 }
 
-function Datos() {
-  const { navigate } = useNav();
+// Relaciones de sistemas › AppOLO: lista de tablas/colecciones del esquema y linaje con otras bases
+export function AppoloDatos({ cat, onTabla }) {
   const [q, setQ] = useState("");
   return <div style={{ display:"grid", gap:14 }}>
     <input value={q} onChange={e => setQ(e.target.value)} placeholder="Buscar colección, tabla o campo…" style={{ padding:"8px 12px", border:`1px solid ${DESIGN.borderStrong}`, borderRadius:8, fontSize:13, fontFamily:DESIGN.font, maxWidth:420 }}/>
-    {Object.entries(APPOLO_SCHEMAS).map(([cat, s]) => {
+    {Object.entries(APPOLO_SCHEMAS).filter(([k]) => k === cat).map(([cat, s]) => {
       const filas = Object.entries(s.TABLE_DEFS).filter(([n, d]) => !q || n.toLowerCase().includes(q.toLowerCase()) || d.cols.some(c => c.toLowerCase().includes(q.toLowerCase())) || (d.desc || "").toLowerCase().includes(q.toLowerCase()));
       return <div key={cat} style={{ ...caja, padding:0, overflow:"hidden" }}>
         <div style={{ display:"flex", justifyContent:"space-between", alignItems:"center", gap:8, padding:"10px 14px", flexWrap:"wrap" }}>
           <div><b style={{ fontSize:14 }}>{s.titulo}</b><div style={{ fontSize:11.5, color:DESIGN.muted, marginTop:2 }}>{s.subtitulo}</div></div>
-          <button onClick={() => navigate({ tab:"integrations", cat })} style={{ fontSize:12, fontWeight:700, border:`1px solid ${DESIGN.borderStrong}`, background:"#fff", borderRadius:7, padding:"5px 11px", cursor:"pointer", fontFamily:DESIGN.font }}>Ver diagrama y relaciones ↗</button>
         </div>
         <div style={{ overflowX:"auto", maxHeight:480, overflowY:"auto" }}><table style={{ width:"100%", borderCollapse:"collapse" }}>
           <thead><tr>{["Grupo", s.unidad === "documentos" ? "Colección" : "Tabla", "Para qué sirve", "Campos", s.unidad === "documentos" ? "Docs" : "Filas"].map(h => <th key={h} style={{ ...th, position:"sticky", top:0 }}>{h}</th>)}</tr></thead>
-          <tbody>{filas.map(([n, d]) => <tr key={n} onClick={() => navigate({ tab:"integrations", cat, table:n })} style={{ cursor:"pointer" }}>
+          <tbody>{filas.map(([n, d]) => <tr key={n} onClick={() => onTabla(n)} title="Ver la tabla en el diagrama" style={{ cursor:"pointer" }}>
             <td style={{ ...td, fontSize:11.5, color:s.COLORS[n] }}>{s.GROUPS[d.grupo]?.label}</td>
             <td style={{ ...td, ...mono, fontWeight:700 }}>{n}</td>
             <td style={{ ...td, color:DESIGN.inkSoft }}>{d.desc}</td>
@@ -186,8 +184,8 @@ function Datos() {
         </table></div>
       </div>;
     })}
-    <Lista titulo="Linaje: campos de Firestore que apuntan a otra base (SRO, Supabase AppOLO, BIT2)" filas={APPOLO.cruces.filter(c => !q || JSON.stringify(c).toLowerCase().includes(q.toLowerCase()))}
-      cols={[["de", "Campo en Firestore", { ...mono, fontWeight:700 }], ["a", "Apunta a"], ["tipo", "Cardinalidad"]]}/>
+    {cat === "appolo_fs" && <Lista titulo="Linaje: campos de Firestore que apuntan a otra base (SRO, Supabase AppOLO, BIT2)" filas={APPOLO.cruces.filter(c => !q || JSON.stringify(c).toLowerCase().includes(q.toLowerCase()))}
+      cols={[["de", "Campo en Firestore", { ...mono, fontWeight:700 }], ["a", "Apunta a"], ["tipo", "Cardinalidad"]]}/>}
   </div>;
 }
 
@@ -202,11 +200,15 @@ function Lista({ titulo, filas, cols }) {
   </div>;
 }
 
-function Funciones() {
+// Integraciones › AppOLO: procedimientos, funciones, triggers, cron, edge functions y bit2-api
+export function AppoloFunciones() {
   const F = APPOLO.funciones;
   const [q, setQ] = useState("");
   const filtra = arr => (arr || []).filter(x => !q || JSON.stringify(x).toLowerCase().includes(q.toLowerCase()));
   return <div style={{ display:"grid", gap:14 }}>
+    <div style={{ fontSize:12.5, color:DESIGN.inkSoft, lineHeight:1.55, background:"#f0fdfa", border:"1px solid #99f6e4", borderLeft:`3px solid ${ACCENT_APPOLO}`, borderRadius:8, padding:"9px 14px" }}>
+      <b style={{ color:DESIGN.ink }}>AppOLO (Desk y móvil)</b> — lo que corre en el servidor: Cloud Functions de Firebase, funciones y procedimientos de Supabase (RPC), triggers, tareas programadas, la Edge Function de Ops 3D y la API del reloj BIT2. Las tablas y relaciones están en Relaciones de sistemas; los módulos y el manual, en Operación › AppOLO.
+    </div>
     <input value={q} onChange={e => setQ(e.target.value)} placeholder="Buscar función, tabla o colección…" style={{ padding:"8px 12px", border:`1px solid ${DESIGN.borderStrong}`, borderRadius:8, fontSize:13, fontFamily:DESIGN.font, maxWidth:420 }}/>
     <Lista titulo="Cloud Functions (Firebase oloos-bd)" filas={filtra(F.cloud)} cols={[["nombre", "Función", { ...mono, fontWeight:700 }], ["repo", "Repo"], ["tipo", "Tipo"], ["que_hace", "Qué hace"], ["lee", "Lee"], ["escribe", "Escribe"], ["externos", "Otros sistemas"]]}/>
     <Lista titulo="Funciones y procedimientos de Supabase (RPC)" filas={filtra(F.sql)} cols={[["nombre", "Función", { ...mono, fontWeight:700 }], ["args", "Parámetros", mono], ["retorna", "Devuelve", mono], ["que_hace", "Qué hace"], ["tablas", "Tablas"], ["llamada_desde", "Se llama desde"]]}/>

@@ -79,7 +79,7 @@ async function pool(instancia, base) {
   if (pools.has(k)) { const p = pools.get(k); if (p.connected) return p; pools.delete(k); }
   const cfg = INSTANCIAS[instancia];
   if (!cfg) throw new Error(`instancia desconocida: ${instancia}`);
-  const p = new sql.ConnectionPool({ ...cfg, database: base, requestTimeout: TIEMPO_MS, pool: { max: 3, min: 0, idleTimeoutMillis: 120000 }, options: { ...cfg.options, readOnlyIntent: true, appName: 'BPA OLO - puente de datos (solo lectura)' } });
+  const p = new sql.ConnectionPool({ ...cfg, database: base, requestTimeout: TIEMPO_MS, pool: { max: 6, min: 0, idleTimeoutMillis: 120000 }, options: { ...cfg.options, readOnlyIntent: true, appName: 'BPA OLO - puente de datos (solo lectura)' } });
   await p.connect();
   pools.set(k, p);
   return p;
@@ -109,6 +109,12 @@ async function columnasDe(b) {
   catalogo.set(k, { t: Date.now(), tablas });
   return tablas;
 }
+// ejecuta tareas con un máximo de N a la vez (cada base abre hasta 6 conexiones)
+async function enParalelo(items, n, f) {
+  const out = new Array(items.length); let i = 0;
+  await Promise.all(Array.from({ length: Math.min(n, items.length) }, async () => { while (i < items.length) { const k = i++; out[k] = await f(items[k], k); } }));
+  return out;
+}
 const q = (n) => `[${String(n).replace(/]/g, ']]')}]`;
 // columna de orden (la más reciente primero)
 const ordenDe = (cols) => (cols.find(x => /^(FECHAGENERACIONERP|FECHA_INTEGRACION|FECHACREACION|TRANSACTIONDATE|FECHA_ERROR|EXECUTION_TIME|FECHA|CLAVE|ID|IDREGISTRO)$/i.test(x.c)) || {}).c;
@@ -121,31 +127,30 @@ async function rastrearDocumento(p) {
   const tipo = CLAVES[p.tipo] ? p.tipo : 'cualquiera', claves = new Set(CLAVES[tipo]);
   const ambiente = String(p.ambiente || 'ambos').toUpperCase(), cliente = p.cliente ? String(p.cliente).toUpperCase() : null;
   const bases = BASES.filter(b => (ambiente === 'AMBOS' || b.ambiente === ambiente) && (!cliente || b.clientes.includes(cliente)) && (p.incluir_historia || b.rol !== 'historia'));
-  const out = [];
-  for (const b of bases) {
+  const out = await enParalelo(bases, bases.length, async (b) => {
     const r = { ambiente: b.ambiente, instancia: b.instancia, base: b.base, rol: b.rol, encontrado_en: [], buscado_en: 0 };
     try {
-      const tablas = await columnasDe(b);
-      for (const [t, cols] of Object.entries(tablas)) {
-        if (OMITIR.test(t.split('.')[1])) continue;
-        const donde = cols.filter(x => claves.has(x.c.toUpperCase()) && /char|text/i.test(x.d) && (x.l == null || x.l === -1 || x.l >= Math.min(doc.length, 4)));
-        if (!donde.length) continue;
-        r.buscado_en++;
+      const tablas = Object.entries(await columnasDe(b)).map(([t, cols]) => ({ t, cols,
+        donde: OMITIR.test(t.split('.')[1]) ? [] : cols.filter(x => claves.has(x.c.toUpperCase()) && /char|text/i.test(x.d) && (x.l == null || x.l === -1 || x.l >= Math.min(doc.length, 4))) }))
+        .filter(x => x.donde.length);
+      r.buscado_en = tablas.length;
+      const hallados = await enParalelo(tablas, 5, async ({ t, cols, donde }) => {
         const [s, n] = t.split('.'), o = ordenDe(cols);
-        const visibles = cols.filter(x => !/^(xml|image|varbinary|binary|timestamp|geography|geometry)$/i.test(x.d) || /^xml/i.test(x.d));
-        const sel = visibles.map(x => /^xml$/i.test(x.d) ? `LEFT(CAST(${q(x.c)} AS NVARCHAR(MAX)), ${MAX_CELDA}) AS ${q(x.c)}` : q(x.c)).join(', ');
+        const sel = cols.filter(x => !/^(image|varbinary|binary|timestamp|geography|geometry)$/i.test(x.d))
+          .map(x => /^xml$/i.test(x.d) ? `LEFT(CAST(${q(x.c)} AS NVARCHAR(MAX)), ${MAX_CELDA}) AS ${q(x.c)}` : q(x.c)).join(', ');
         const filas = await leer(b.instancia, b.base, `SELECT TOP 20 ${sel} FROM ${q(s)}.${q(n)} WITH (NOLOCK) WHERE ${donde.map(x => `${q(x.c)} = @doc`).join(' OR ')}${o ? ` ORDER BY ${q(o)} DESC` : ''} OPTION (MAXDOP 1)`, { doc });
-        if (!filas.length) continue;
+        if (!filas.length) return null;
         const estados = {}, mensajes = new Set();
         for (const f of filas) for (const [k, v] of Object.entries(f)) {
           if (COL_ESTADO.test(k) && v != null && v !== '') (estados[k] ||= {})[v] = ((estados[k] || {})[v] || 0) + 1;
           if (COL_MENSAJE.test(k) && v) mensajes.add(String(v).slice(0, 400));
         }
-        r.encontrado_en.push({ tabla: t, coincide_por: donde.map(x => x.c), filas: filas.length, estados, mensajes: [...mensajes].slice(0, 8), muestra: limpiar(filas.slice(0, 5)) });
-      }
+        return { tabla: t, coincide_por: donde.map(x => x.c), filas: filas.length, estados, mensajes: [...mensajes].slice(0, 8), muestra: limpiar(filas.slice(0, 5)) };
+      });
+      r.encontrado_en = hallados.filter(Boolean);
     } catch (e) { r.error = e.message.slice(0, 300); }
-    out.push(r);
-  }
+    return r;
+  });
   return { documento: doc, tipo, ambiente, cliente, bases: out };
 }
 
@@ -157,13 +162,12 @@ async function erroresRecientes(p) {
   const ambiente = String(p.ambiente || 'ambos').toUpperCase(), cliente = p.cliente ? String(p.cliente).toUpperCase() : null;
   const bases = BASES.filter(b => (ambiente === 'AMBOS' || b.ambiente === ambiente) && (!cliente || b.clientes.includes(cliente)) && b.rol !== 'historia');
   const prm = { desde: desde.toISOString().slice(0, 19), hasta: hasta.toISOString().slice(0, 19), ...(texto ? { txt: `%${texto}%` } : {}) };
-  const out = [];
-  for (const b of bases) {
+  const out = await enParalelo(bases, bases.length, async (b) => {
     const r = { ambiente: b.ambiente, base: b.base, rol: b.rol, fuentes: [] };
     try {
-      const tablas = await columnasDe(b);
-      for (const [t, cols] of Object.entries(tablas)) {
-        const [s, n] = t.split('.'); if (OMITIR.test(n)) continue;
+      const tablas = Object.entries(await columnasDe(b));
+      const fuentes = await enParalelo(tablas, 5, async ([t, cols]) => {
+        const [s, n] = t.split('.'); if (OMITIR.test(n)) return null;
         const C = new Set(cols.map(x => x.c.toUpperCase()));
         const fecha = ['FECHAGENERACIONERP', 'FECHA_INTEGRACION', 'TRANSACTIONDATE', 'FECHA_ERROR', 'EXECUTION_TIME', 'FECHA'].find(x => C.has(x));
         let filtro = null;
@@ -172,16 +176,17 @@ async function erroresRecientes(p) {
         else if (C.has('TRANSACTIONSTATUS')) filtro = `${q('TRANSACTIONSTATUS')} NOT IN ('OK','SUCCESS','PROCESADO')`;
         else if (C.has('MESSAGE_TYPE')) filtro = `${q('MESSAGE_TYPE')} IN ('ERROR','E','WARN')`;
         else if (C.has('TPCUSI') && C.has('OBSERVACIONES_INTEGRACION')) filtro = `${q('OBSERVACIONES_INTEGRACION')} IS NOT NULL AND ${q('OBSERVACIONES_INTEGRACION')} <> ''`;
-        if (!filtro || !fecha) continue;
+        if (!filtro || !fecha) return null;
         const msj = cols.filter(x => COL_MENSAJE.test(x.c) && /char|text/i.test(x.d)).map(x => x.c);
         const txt = texto && msj.length ? ` AND (${msj.map(c => `${q(c)} LIKE @txt`).join(' OR ')})` : '';
         const sel = cols.filter(x => !/^(xml|image|varbinary|binary|timestamp)$/i.test(x.d) && !(/^nvarchar|^varchar|^text|^ntext/i.test(x.d) && (x.l === -1 || x.l > 4000) && !COL_MENSAJE.test(x.c))).map(x => q(x.c)).join(', ');
         const filas = await leer(b.instancia, b.base, `SELECT TOP 15 ${sel} FROM ${q(s)}.${q(n)} WITH (NOLOCK) WHERE ${q(fecha)} BETWEEN @desde AND @hasta AND ${filtro}${txt} ORDER BY ${q(fecha)} DESC OPTION (MAXDOP 1)`, prm);
-        if (filas.length) r.fuentes.push({ tabla: t, filas: filas.length, muestra: limpiar(filas) });
-      }
+        return filas.length ? { tabla: t, filas: filas.length, muestra: limpiar(filas) } : null;
+      });
+      r.fuentes = fuentes.filter(Boolean);
     } catch (e) { r.error = e.message.slice(0, 300); }
-    out.push(r);
-  }
+    return r;
+  });
   return { desde: prm.desde, hasta: prm.hasta, texto, bases: out };
 }
 

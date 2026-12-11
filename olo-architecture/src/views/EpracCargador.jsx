@@ -1,7 +1,7 @@
 // ═══════════════════════════════════════════════════════════════════════════
 // VISTA · Asesor › Documentación oficial ePRAC — cargador de documentos.
 // El admin arrastra solicitudes de cambio, manuales, formatos o actas de ePRAC
-// (.docx / .pdf); se guardan en el bucket PRIVADO eprac-docs y quedan en
+// (.docx / .pdf / .xlsx); se guardan en el bucket PRIVADO eprac-docs y quedan en
 // eprac_cargas como «pendiente». El job eprac_docs (despachador, cada 15 min)
 // los procesa con la misma lógica que la carpeta local (asesor/ingestar.mjs):
 // plantilla de ePRAC, tablas/pantallas/procesos que menciona y sin duplicar.
@@ -14,14 +14,16 @@ import { siguiente } from "../lib/frecuencia.js";
 
 const MAX_MB = 20;
 const ESTADO = { pendiente:["Pendiente", "#b45309"], procesando:["Procesando…", "#7c3aed"], procesado:["Procesado", "#15803d"], duplicado:["Duplicado", "#64748b"], error:["Error", "#b91c1c"] };
-const TIPO = { solicitud:"Solicitud de cambio", desarrollo:"Documentación de desarrollo", plantilla:"Plantilla o estándar", estandar:"Plantilla o estándar", contexto:"Documentación de desarrollo" };
+const TIPO = { solicitud:"Solicitud de cambio", desarrollo:"Documentación de desarrollo", plantilla:"Plantilla o estándar", estandar:"Plantilla o estándar", contexto:"Documentación de desarrollo",
+  interfaces:"Guía de interfaces (Excel)", planilla:"Hoja de cálculo" };
+const ACEPTA = /\.(docx|pdf|xlsx|xlsm)$/i;
 const btn = { fontSize:12.5, fontWeight:700, border:"none", borderRadius:6, padding:"5px 10px", cursor:"pointer", fontFamily:DESIGN.font };
 const seguro = (n) => n.normalize("NFD").replace(/[̀-ͯ]/g, "").replace(/[^A-Za-z0-9._-]+/g, "_").slice(-120);
 const fecha = f => f ? new Date(f).toLocaleString("es-CR", { dateStyle:"medium", timeStyle:"short" }) : "—";
 const hora = d => d.toLocaleTimeString("es-CR", { hour:"2-digit", minute:"2-digit" });
 const faltan = ms => ms <= 60000 ? "en menos de un minuto" : `en ${Math.round(ms / 60000)} min`;
 
-export function EpracCargador({ onVerSolicitud, onVerDesarrollos }) {
+export function EpracCargador({ onVerSolicitud, onVerDesarrollos, onVerExcel }) {
   const { profile } = useAuth();
   const [cargas, setCargas] = useState(null);
   const [desp, setDesp] = useState(null);        // fila del despachador en bpa_jobs
@@ -48,8 +50,8 @@ export function EpracCargador({ onVerSolicitud, onVerDesarrollos }) {
 
   const subir = async (lista) => {
     const archivos = [...lista];                 // se copia antes de limpiar el input
-    const validos = archivos.filter(f => /\.(docx|pdf)$/i.test(f.name) && f.size <= MAX_MB * 1048576);
-    const rechazados = archivos.filter(f => !validos.includes(f)).map(f => ({ nombre:f.name, estado:"error", error: /\.(docx|pdf)$/i.test(f.name) ? `Pesa más de ${MAX_MB} MB` : "Solo se aceptan .docx y .pdf" }));
+    const validos = archivos.filter(f => ACEPTA.test(f.name) && f.size <= MAX_MB * 1048576);
+    const rechazados = archivos.filter(f => !validos.includes(f)).map(f => ({ nombre:f.name, estado:"error", error: ACEPTA.test(f.name) ? `Pesa más de ${MAX_MB} MB` : /\.xls$/i.test(f.name) ? "Excel antiguo (.xls): ábrelo y guárdalo como .xlsx" : "Solo se aceptan Word (.docx), PDF y Excel (.xlsx)" }));
     setSubiendo([...rechazados, ...validos.map(f => ({ nombre:f.name, estado:"subiendo" }))]);
     for (const f of validos) {
       const path = `cargas/${Date.now()}_${seguro(f.name)}`;
@@ -83,9 +85,9 @@ export function EpracCargador({ onVerSolicitud, onVerDesarrollos }) {
       <div style={{ fontSize:28, lineHeight:1 }}>⇪</div>
       <div style={{ flex:1 }}>
         <div style={{ fontSize:14.5, fontWeight:700, color:DESIGN.ink }}>Cargar documentación de ePRAC</div>
-        <div style={{ fontSize:13, color:DESIGN.inkSoft, lineHeight:1.5, marginTop:2 }}>Arrastra aquí o haz clic para elegir solicitudes de cambio, manuales, formatos o actas de ePRAC (.docx o .pdf, hasta {MAX_MB} MB). Se guardan en un almacenamiento privado y se procesan en la siguiente revisión del despachador (máximo 15 minutos): las solicitudes de cambio van a su sección, las especificaciones y documentos de diseño a «Documentación de desarrollos», y todo pasa a la base de conocimiento del asesor.</div>
+        <div style={{ fontSize:13, color:DESIGN.inkSoft, lineHeight:1.5, marginTop:2 }}>Arrastra aquí o haz clic para elegir solicitudes de cambio, manuales, formatos o actas de ePRAC (Word, PDF o Excel, hasta {MAX_MB} MB). Se guardan en un almacenamiento privado y se procesan en la siguiente revisión del despachador (máximo 15 minutos): las solicitudes de cambio van a su sección, las especificaciones y documentos de diseño a «Documentación de desarrollos», y los Excel a «Interfaces y Excel» — se leen todas sus hojas y, si son la guía de interfaces, cada interfaz se cruza con la estructura real de QA y producción para anticipar qué fallaría al enviar. Todo pasa a la base de conocimiento del asesor.</div>
       </div>
-      <input ref={input} type="file" multiple accept=".docx,.pdf" style={{ display:"none" }} onChange={e => { subir(e.target.files); e.target.value = ""; }}/>
+      <input ref={input} type="file" multiple accept=".docx,.pdf,.xlsx,.xlsm" style={{ display:"none" }} onChange={e => { subir(e.target.files); e.target.value = ""; }}/>
     </div>
 
     {subiendo.length > 0 && <div style={{ display:"grid", gap:3, marginTop:8 }}>{subiendo.map(s => <div key={s.nombre} style={{ fontSize:12.5, color:s.estado === "error" ? "#b91c1c" : s.estado === "listo" ? "#15803d" : DESIGN.muted }}>
@@ -116,6 +118,7 @@ export function EpracCargador({ onVerSolicitud, onVerDesarrollos }) {
                 </div> : "Espera a que el despachador vuelva a revisar.")
                 : c.estado === "procesando" ? "Procesando ahora: tarda unos segundos." : c.mensaje || "—"}
               {c.solicitud_id && <div><button onClick={() => onVerSolicitud(c.solicitud_id)} style={{ ...btn, padding:0, background:"none", color:"#2563eb" }}>Ver la solicitud ›</button></div>}
+              {c.estado === "procesado" && ["interfaces", "planilla"].includes(c.tipo) && onVerExcel && <div><button onClick={onVerExcel} style={{ ...btn, padding:0, background:"none", color:"#2563eb" }}>Ver en Interfaces y Excel ›</button></div>}
               {c.estado === "procesado" && ["desarrollo", "plantilla", "estandar", "contexto"].includes(c.tipo) && onVerDesarrollos && <div><button onClick={onVerDesarrollos} style={{ ...btn, padding:0, background:"none", color:"#2563eb" }}>Ver en Documentación de desarrollos ›</button></div>}
             </td>
             <td style={{ padding:"6px 8px", borderBottom:`1px solid ${DESIGN.sunken2}`, whiteSpace:"nowrap" }}>

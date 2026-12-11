@@ -7,6 +7,8 @@
 // Secretos: OPENAI_API_KEY (el mismo del BPA-BOT) y, opcional, ASESOR_MODEL.
 import { createClient } from "npm:@supabase/supabase-js@2";
 import { corsHeaders } from "../_shared/cors.ts";
+import { validarInterfaz } from "./interfaces.ts";
+import { INSTRUCCIONES_PRUEBAS, HERRAMIENTAS_PRUEBAS, ESQUEMA_PRUEBAS, ejecutarPruebas, textoConsultaPruebas } from "./pruebas.ts";
 
 const OPENAI_API_KEY = Deno.env.get("OPENAI_API_KEY")!;
 const MODELO = Deno.env.get("ASESOR_MODEL") ?? "gpt-4.1";
@@ -38,6 +40,7 @@ Reglas:
 - Una solicitud con relacion.tipo "duplicado" o "version_anterior" es el MISMO cambio que la que indica relacion.de: no la cuentes como precedente independiente; usa la vigente (la que indica relacion.de).
 - Los procedimientos del CEDI se llaman CEDI-01…CEDI-14; los silos de operación logística OL.1…OL.9 y los de negocio P1.9…P1.22.
 - Cita en "fuentes" TODOS los documentos que usaste para concluir (solicitudes, tablas, pantallas, procesos), con su id tal como lo devuelven las herramientas.
+- Interfaces ERP↔WMS (eIntegra): si la pregunta es sobre enviar, probar o cargar datos por una interfaz (una OC o recepción, una expedición o pedido, proveedores, clientes, artículos, EAN, presentaciones, ajustes, anulaciones, confirmaciones), o sobre «qué pasa si mando…» o «por qué falló…», usa validar_interfaz ANTES de concluir. Primero sin registro (especificación y riesgos de estructura); si la pregunta o un adjunto trae los datos de la prueba, vuelve a llamarla con esos datos en «registro». Responde por ambiente (QA y producción) qué fallaría, con el error que daría la base y cómo evitarlo, y di explícitamente si QA y producción se comportan distinto: una prueba exitosa en QA no garantiza producción. Los Excel cargados (tipo «planilla») se pueden leer completos con leer_documento, avanzando con «desde».
 - Escribe en español claro, para personas de operación y TI.
 - Es una conversación: si la pregunta nueva se apoya en las anteriores («¿y si…?», «¿y para EPA?»), responde sobre el mismo cambio con esa variante, reutilizando lo ya encontrado y verificando solo lo nuevo.`;
 
@@ -45,13 +48,19 @@ const HERRAMIENTAS = [
   { type: "function", name: "buscar_conocimiento", description: "Búsqueda de texto completo en la base de conocimiento del BPA. Devuelve los documentos más relevantes con un fragmento.",
     parameters: { type: "object", additionalProperties: false, required: ["consulta", "tipos"], properties: {
       consulta: { type: "string", description: "Palabras clave en español (sin frases largas)" },
-      tipos: { type: ["array", "null"], items: { type: "string", enum: ["solicitud", "tabla", "pantalla_wms", "pantalla_hh", "pantalla_wmh", "pantalla_sorter", "pantalla_softland", "appolo", "proceso", "regla", "contexto", "estandar", "desarrollo", "consulta", "abstracto"] }, description: "Filtrar por tipo o null para todos" } } }, strict: true },
+      tipos: { type: ["array", "null"], items: { type: "string", enum: ["solicitud", "tabla", "pantalla_wms", "pantalla_hh", "pantalla_wmh", "pantalla_sorter", "pantalla_softland", "appolo", "proceso", "regla", "contexto", "estandar", "desarrollo", "consulta", "abstracto", "interfaz", "planilla"] }, description: "Filtrar por tipo o null para todos" } } }, strict: true },
   { type: "function", name: "consultas_anteriores", description: "Busca en las conversaciones pasadas con el asesor (preguntas ya analizadas con su veredicto, resumen y fecha) para no repetir el mismo análisis.",
     parameters: { type: "object", additionalProperties: false, required: ["consulta"], properties: { consulta: { type: "string", description: "Palabras clave del cambio" } } }, strict: true },
   { type: "function", name: "ver_consulta", description: "Análisis completo de una consulta anterior por su número (consulta_id que devuelve consultas_anteriores).",
     parameters: { type: "object", additionalProperties: false, required: ["id"], properties: { id: { type: "string" } } }, strict: true },
-  { type: "function", name: "leer_documento", description: "Lee el texto completo de un documento por su id (el que devuelve buscar_conocimiento).",
-    parameters: { type: "object", additionalProperties: false, required: ["id"], properties: { id: { type: "string" } } }, strict: true },
+  { type: "function", name: "leer_documento", description: "Lee el texto de un documento por su id (el que devuelve buscar_conocimiento), de a 14 000 caracteres. Para documentos largos (hojas de Excel con muchas filas) usa «desde» con el valor de «siguiente» que devuelve la lectura anterior.",
+    parameters: { type: "object", additionalProperties: false, required: ["id", "desde"], properties: { id: { type: "string" }, desde: { type: ["integer", "null"], description: "Posición desde donde seguir leyendo; null para el inicio" } } }, strict: true },
+  { type: "function", name: "validar_interfaz", description: "Anticipa si un envío por una interfaz ERP↔WMS (eIntegra) va a fallar, ANTES de hacerlo, en QA y en producción. Usa la especificación oficial de la interfaz (Excel de ePRAC: campos, obligatorios, tipos, tamaños, valores) y la estructura REAL de su tabla en cada ambiente. Sin registro devuelve la especificación y los riesgos de estructura; con un registro de prueba lo valida columna por columna y dice qué error daría cada base.",
+    parameters: { type: "object", additionalProperties: false, required: ["interfaz", "cliente", "registro", "ambiente"], properties: {
+      interfaz: { type: "string", description: "Nombre de la interfaz, su tabla o su hoja del Excel: RECEPCIONESCABECERA, EXPEDICIONESDETALLE, PROVEEDOR, OC CABECERA, ARTICULOSGESTION, AJUSTES…" },
+      cliente: { type: ["string", "null"], description: "EPA, COFERSA, MAYOREO… o null" },
+      registro: { type: ["string", "null"], description: "Datos que se van a enviar: JSON (objeto o lista de objetos, con los nombres de la tabla o los del JSON de la interfaz) o líneas CAMPO=valor. null para ver solo la especificación y los riesgos" },
+      ambiente: { type: "string", enum: ["PROD", "QA", "ambos"] } } }, strict: true },
   { type: "function", name: "ver_tabla", description: "Estructura de una tabla por nombre (columnas con tipo, llave, relaciones, procesos y pantallas que la usan).",
     parameters: { type: "object", additionalProperties: false, required: ["nombre"], properties: { nombre: { type: "string", description: "Nombre de la tabla, p. ej. EXPEDICIONES" } } }, strict: true },
   { type: "function", name: "listar_solicitudes", description: "Catálogo de solicitudes de cambio a ePRAC (id, título, módulo, fecha, estado). Filtro opcional por texto.",
@@ -92,7 +101,14 @@ Deno.serve(async (req) => {
     const { data: rol } = await supa.rpc("current_user_role");
     if (rol !== "admin") return json({ error: "El Asesor de cambios es solo para administradores." }, 403);
 
-    const { pregunta, contexto, historial, conversacion, adjuntos, adjuntos_meta } = await req.json();
+    const { pregunta, contexto, historial, conversacion, adjuntos, adjuntos_meta, modo: modoPedido } = await req.json();
+    // Dos vistas del mismo asesor: «cambios» (¿se puede hacer este cambio?) y «pruebas» (¿llegó lo que envié? ¿qué falló?)
+    const modo = modoPedido === "pruebas" ? "pruebas" : "cambios", pruebas = modo === "pruebas";
+    const instrucciones = pruebas ? `${INSTRUCCIONES_PRUEBAS}
+
+También tienes las herramientas de conocimiento del asesor: buscar_conocimiento (incluye conocimiento abstracto: correos, chats y capturas del equipo; solicitudes de cambio a ePRAC; manuales; procesos; especificaciones de interfaces y Excel cargados), consultas_anteriores, ver_consulta, leer_documento, ver_tabla (estructura real de cada tabla), listar_solicitudes, ver_solicitud y validar_interfaz (especificación de cada interfaz y validación de un registro contra QA y PROD). Cita en «fuentes» los documentos que usaste.` : INSTRUCCIONES;
+    const herramientas = pruebas ? [...HERRAMIENTAS, ...HERRAMIENTAS_PRUEBAS] : HERRAMIENTAS;
+    const vueltas = pruebas ? MAX_VUELTAS + 4 : MAX_VUELTAS;
     if (!pregunta || typeof pregunta !== "string") return json({ error: "Falta la pregunta." }, 400);
 
     // herramientas: todas leen con el JWT del usuario (RLS admin)
@@ -116,11 +132,15 @@ Deno.serve(async (req) => {
       }
       if (nombre === "leer_documento") {
         const { data } = await supa.from("asesor_docs").select("id,tipo,titulo,texto").eq("id", a.id).maybeSingle();
-        return data ? { ...data, texto: String(data.texto).slice(0, 14000) } : { error: "No existe ese documento." };
+        if (!data) return { error: "No existe ese documento." };
+        const t = String(data.texto), desde = Math.max(0, Number(a.desde) || 0), hasta = desde + 14000;
+        return { ...data, texto: t.slice(desde, hasta), total_caracteres: t.length, siguiente: hasta < t.length ? hasta : null };
       }
+      if (nombre === "validar_interfaz") return await validarInterfaz(supa, a);
+      if (pruebas) { const r = await ejecutarPruebas(supa, nombre, a, typeof conversacion === "string" ? conversacion.slice(0, 64) : null); if (r) return r; }
       if (nombre === "ver_tabla") {
         const n = String(a.nombre).toUpperCase().replace(/[^A-Z0-9_.]/g, "");
-        const { data } = await supa.from("asesor_docs").select("id,titulo,texto").eq("tipo", "tabla").ilike("ref", `%:${n}`).limit(3);
+        const { data } = await supa.from("asesor_docs").select("id,titulo,texto").eq("tipo", "tabla").ilike("ref", `%:${n}`).limit(8);
         return data?.length ? data.map(d => ({ ...d, texto: String(d.texto).slice(0, 9000) })) : { error: `No encontré la tabla ${n}. Prueba buscar_conocimiento con tipo "tabla".` };
       }
       if (nombre === "listar_solicitudes") {
@@ -154,12 +174,12 @@ Deno.serve(async (req) => {
           .map((u: string) => ({ type: "input_image", image_url: u, detail: "auto" })),])] : textoPregunta;
     let entrada: unknown[] = [...previos, { role: "user", content: contenido }];
     let anterior: string | null = null, tokIn = 0, tokOut = 0, final: unknown = null;
-    for (let vuelta = 0; vuelta < MAX_VUELTAS; vuelta++) {
-      const cuerpo: Record<string, unknown> = { model: MODELO, instructions: INSTRUCCIONES, input: entrada, tools: HERRAMIENTAS,
-        text: { format: { type: "json_schema", name: "evaluacion_cambio", schema: ESQUEMA, strict: true } } };
+    for (let vuelta = 0; vuelta < vueltas; vuelta++) {
+      const cuerpo: Record<string, unknown> = { model: MODELO, instructions: instrucciones, input: entrada, tools: herramientas,
+        text: { format: pruebas ? { type: "json_schema", name: "resultado_prueba", schema: ESQUEMA_PRUEBAS, strict: true } : { type: "json_schema", name: "evaluacion_cambio", schema: ESQUEMA, strict: true } } };
       if (anterior) cuerpo.previous_response_id = anterior;
       // última vuelta: debe concluir con lo que ya reunió (sin más consultas)
-      if (vuelta === MAX_VUELTAS - 1) {
+      if (vuelta === vueltas - 1) {
         cuerpo.tool_choice = "none";
         entrada = [...entrada, { role: "user", content: "Ya no hay más consultas disponibles: concluye ahora con la evidencia reunida. Lo que no alcanzaste a verificar va en preguntas_abiertas." }];
         cuerpo.input = entrada;
@@ -183,12 +203,13 @@ Deno.serve(async (req) => {
       }
     }
     if (!final) final = { veredicto: "falta_informacion", resumen: "El análisis no terminó dentro del límite de consultas; intenta con una pregunta más concreta." };
+    if (pruebas && final && typeof final === "object") (final as Record<string, unknown>).modo = "pruebas";
 
     const duracion = Date.now() - t0;
     const adj = Array.isArray(adjuntos_meta) ? adjuntos_meta.slice(0, 20) : [];
-    const { data: fila } = await supa.from("asesor_consultas").insert({ pregunta, adjuntos: adj, conversacion: typeof conversacion === "string" ? conversacion.slice(0, 64) : null, respuesta: final, modelo: MODELO, tokens_entrada: tokIn, tokens_salida: tokOut, herramientas: registro, duracion_ms: duracion }).select("id").maybeSingle();
-    if (fila?.id) await supa.from("asesor_docs").upsert(docConsulta({ id: fila.id, pregunta, respuesta: final, created_at: new Date().toISOString(), conversacion, adjuntos: adj }));
-    return json({ id: fila?.id ?? null, respuesta: final, modelo: MODELO, tokens: { entrada: tokIn, salida: tokOut }, herramientas: registro, duracion_ms: duracion });
+    const { data: fila } = await supa.from("asesor_consultas").insert({ pregunta, modo, adjuntos: adj, conversacion: typeof conversacion === "string" ? conversacion.slice(0, 64) : null, respuesta: final, modelo: MODELO, tokens_entrada: tokIn, tokens_salida: tokOut, herramientas: registro, duracion_ms: duracion }).select("id").maybeSingle();
+    if (fila?.id) await supa.from("asesor_docs").upsert(docConsulta({ id: fila.id, pregunta, respuesta: final, created_at: new Date().toISOString(), conversacion, adjuntos: adj, modo }));
+    return json({ id: fila?.id ?? null, modo, respuesta: final, modelo: MODELO, tokens: { entrada: tokIn, salida: tokOut }, herramientas: registro, duracion_ms: duracion });
   } catch (e) {
     return json({ error: String((e as Error)?.message ?? e) }, 500);
   }
@@ -214,6 +235,7 @@ function docConsulta(c: any) {
     Array.isArray(r.preguntas_abiertas) && r.preguntas_abiertas.length && `Preguntas abiertas: ${r.preguntas_abiertas.join(" · ")}`,
     r.analisis && `Análisis:\n${String(r.analisis).slice(0, 6000)}`,
   ].filter(Boolean).join("\n");
-  return { id: `consulta:${c.id}`, tipo: "consulta", ref: String(c.id), titulo: `Consulta al asesor · ${String(c.pregunta).slice(0, 110)}`, texto,
-    meta: { consulta_id: c.id, fecha, veredicto: r.veredicto ?? null, conversacion: c.conversacion ?? null } };
+  const textoFinal = c.modo === "pruebas" ? `Consulta al asesor del ${fecha}: ${c.pregunta}\n${textoConsultaPruebas(r)}` : texto;
+  return { id: `consulta:${c.id}`, tipo: "consulta", ref: String(c.id), titulo: `Consulta al asesor${c.modo === "pruebas" ? " de pruebas" : ""} · ${String(c.pregunta).slice(0, 110)}`, texto: textoFinal,
+    meta: { consulta_id: c.id, fecha, veredicto: r.veredicto ?? null, conversacion: c.conversacion ?? null, modo: c.modo ?? "cambios" } };
 }

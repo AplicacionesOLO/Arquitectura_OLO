@@ -100,6 +100,13 @@ function correr(args, timeoutMin) {
       log(`${j.id}: ${ok ? 'ok' : 'error'} en ${((fin - inicio) / 1000).toFixed(0)} s · US$ ${(r.costo_usd || 0).toFixed(4)}`);
       corridos++;
     }
+    // Puente de datos del Asesor de pruebas: proceso permanente; si dejó de latir, se relanza
+    const puente = jobs.find(j => j.id === 'puente_bd');
+    if (puente?.config?.activo && (!puente.ultima_revision || Date.now() - new Date(puente.ultima_revision).getTime() > 90000)) {
+      const hijo = spawn(process.execPath, [path.join(RAIZ, 'puente', 'puente.js')], { cwd: RAIZ, windowsHide: true, detached: true, stdio: 'ignore' });
+      hijo.unref();
+      log(`puente_bd: sin latido desde ${puente.ultima_revision || 'nunca'}; se relanzó (pid ${hijo.pid})`);
+    }
     // latido del despachador (y su propia corrida, para ver cuánto tarda)
     const fin = new Date();
     await api('PATCH', 'bpa_jobs?id=eq.despachador', { ultima_revision: fin.toISOString(), ultima_ejecucion: t0.toISOString(), ubicacion: { ...(yo?.ubicacion || {}), equipo: os.hostname() } });

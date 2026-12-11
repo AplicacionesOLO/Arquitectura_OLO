@@ -12,7 +12,7 @@ import { supabase } from "../lib/supabaseClient.js";
 import { EpracCargador } from "./EpracCargador.jsx";
 import { useAuth } from "../auth/AuthContext.jsx";
 import { prepararAdjunto, paraElModelo, guardarAdjunto, DESTINOS, MAX_MB } from "../lib/adjuntos.js";
-const ICONO_ADJ = { imagen:"🖼", video:"🎞", pdf:"📄", docx:"📝", correo:"✉", texto:"📃", otro:"📎" };
+const ICONO_ADJ = { imagen:"🖼", video:"🎞", pdf:"📄", docx:"📝", excel:"📊", correo:"✉", texto:"📃", otro:"📎" };
 import { AsesorVoz } from "./AsesorVoz.jsx";
 import { DESIGN } from "../data/constants.js";
 import { Markdown } from "../components/MonitoreoBases.jsx";
@@ -52,7 +52,51 @@ const EJEMPLOS = ["¿Ya se pidió a ePRAC que las reglas USA_LECTOR_HH se puedan
   "¿Se puede asignar una misma expedición a dos camiones en el carga camión?",
   "Queremos agregar la fecha prometida del pedido en Órdenes de Expedición: ¿es posible y qué afecta?"];
 
+// Dos vistas del MISMO asesor (mismo chat, mismas conversaciones y memoria): cambia la
+// apariencia, el foco de las instrucciones y lo que puede consultar.
+const SKINS = {
+  cambios: { titulo:"Asesor de cambios", corto:"Cambios", icono:"✦", color:"#7c3aed", suave:"#faf5ff", borde:"#ddd6fe", claro:"#c4b5fd",
+    pregunta:"¿Qué cambio quieres hacer en el WMS?",
+    sub:"El asesor revisa las solicitudes de cambio a ePRAC, la estructura de las bases, las pantallas y los procesos, y te dice si es viable, qué implica y qué recomienda. Puedes repreguntar sobre la misma idea.",
+    ejemplos: EJEMPLOS, placeholder:"Describe el cambio o el problema…", pensando:"está revisando solicitudes, tablas, pantallas y procesos" },
+  pruebas: { titulo:"Asesor de pruebas funcionales y técnicas", corto:"Pruebas", icono:"⚗", color:"#0f766e", suave:"#f0fdfa", borde:"#99f6e4", claro:"#5eead4",
+    pregunta:"¿Qué enviaste y qué quieres comprobar?",
+    sub:"Consulta EN VIVO y en solo lectura las bases de eFlow, eIntegra (EPA, COFERSA, MAYOREO) y Torre de Control, en QA y producción: te dice si lo que enviaste llegó, en qué punto se quedó y qué pudo fallar, con la evidencia, antes de escalar a ePRAC. Si no llegó, te pide lo que mandaste para encontrar el error.",
+    ejemplos:["Envié las curvas de la expedición 4500123456 de EPA a QA hace una hora: ¿llegaron?", "La expedición 80012345 de COFERSA no aparece en eFlow de producción: ¿qué pasó?", "¿Qué errores de interfaz hubo hoy en producción para EPA?"],
+    placeholder:"Número de documento, cliente, ambiente y qué enviaste… (puedes adjuntar el JSON, XML o Excel enviado)", pensando:"está consultando las bases de QA y producción" },
+};
+const VEREDICTO_PRUEBA = {
+  llego_ok:          { label:"Llegó bien",          color:"#15803d", bg:"#f0fdf4" },
+  llego_con_errores: { label:"Llegó con errores",   color:"#b91c1c", bg:"#fef2f2" },
+  en_proceso:        { label:"En proceso",          color:"#2563eb", bg:"#eff6ff" },
+  no_llego:          { label:"No llegó",            color:"#b91c1c", bg:"#fef2f2" },
+  falta_informacion: { label:"Falta información",   color:"#475569", bg:"#f1f5f9" },
+};
+const esPrueba = (t) => t?.modo === "pruebas" || t?.respuesta?.modo === "pruebas";
+const veredictoDe = (t) => (esPrueba(t) ? VEREDICTO_PRUEBA : VEREDICTO)[t?.respuesta?.veredicto] || VEREDICTO.falta_informacion;
+const RESPONSABLE = { nadie:"Nadie: está bien", erp_cliente:"ERP / middleware del cliente", eprac:"ePRAC", aplicaciones_olo:"Aplicaciones OLO", operacion:"Operación (datos maestros o piso)", por_definir:"Por definir" };
+
+// Estado del puente de datos (acceso en vivo a las bases): su latido en bpa_jobs
+function usePuente(activo) {
+  const [p, setP] = useState(null);
+  useEffect(() => {
+    if (!activo) return;
+    let vivo = true;
+    const leer = () => supabase.from("bpa_jobs").select("ultima_revision,ubicacion").eq("id", "puente_bd").maybeSingle()
+      .then(({ data }) => { if (vivo) setP(data ? { hace: data.ultima_revision ? (Date.now() - new Date(data.ultima_revision).getTime()) / 1000 : null, equipo: data.ubicacion?.equipo } : { hace:null }); });
+    leer(); const i = setInterval(leer, 30000);
+    return () => { vivo = false; clearInterval(i); };
+  }, [activo]);
+  return p;
+}
+
 function Consultar({ onVerSolicitud }) {
+  const [modo, setModo] = useState("cambios");        // vista: cambios | pruebas
+  const sk = SKINS[modo];
+  const [cliente, setCliente] = useState("");         // vista de pruebas: contexto rápido
+  const [ambiente, setAmbiente] = useState("");
+  const puente = usePuente(modo === "pruebas");
+  const puenteVivo = puente?.hace != null && puente.hace < 90;
   const [conv, setConv] = useState(nuevoId);
   const [turnos, setTurnos] = useState([]);          // { pregunta, respuesta, modelo, tokens, herramientas, duracion_ms, created_at, cargando, error }
   const [texto, setTexto] = useState("");
@@ -86,7 +130,7 @@ function Consultar({ onVerSolicitud }) {
   const cargando = turnos.some(t => t.cargando);
 
   const cargarHilos = useCallback(async () => {
-    const { data } = await supabase.from("asesor_consultas").select("id,conversacion,pregunta,respuesta,modelo,tokens_entrada,tokens_salida,herramientas,duracion_ms,created_at,adjuntos").order("created_at", { ascending:false }).limit(300);
+    const { data } = await supabase.from("asesor_consultas").select("id,conversacion,pregunta,respuesta,modelo,tokens_entrada,tokens_salida,herramientas,duracion_ms,created_at,adjuntos,modo").order("created_at", { ascending:false }).limit(300);
     const g = new Map();
     (data || []).forEach(r => { const k = r.conversacion || `c-${r.id}`; if (!g.has(k)) g.set(k, []); g.get(k).push(r); });
     setHilos([...g.entries()].map(([id, rows]) => ({ id, rows: rows.slice().reverse(), ultima: rows[0] })));
@@ -118,7 +162,7 @@ function Consultar({ onVerSolicitud }) {
     const nuevos = paraElModelo(adjuntos);
     let quedan = Math.max(0, 8 - nuevos.reduce((n, a) => n + a.imagenes.length, 0));
     const contexto = [...extra, ...adjuntosDeLaConversacion()].map(a => { const imagenes = (a.imagenes || []).slice(0, quedan); quedan -= imagenes.length; return { ...a, imagenes, previo:true }; });
-    setTurnos(ts => [...ts, { pregunta, cargando:true, voz:desdeVoz, created_at:new Date().toISOString(), adjModelo: nuevos, adjuntos: adjuntos.map(a => ({ nombre:a.nombre, tipo:a.tipo, destino:a.destino })) }]);
+    setTurnos(ts => [...ts, { pregunta, modo, cargando:true, voz:desdeVoz, created_at:new Date().toISOString(), adjModelo: nuevos, adjuntos: adjuntos.map(a => ({ nombre:a.nombre, tipo:a.tipo, destino:a.destino })) }]);
     turnosRef.current = [...turnosRef.current, { pregunta, adjModelo: nuevos }];   // la voz lo ve ya, sin esperar al render
     if (!desdeVoz) avisarVoz(`Por escrito preguntaron: «${pregunta.slice(0, 300)}»${adjuntos.length ? `, con ${adjuntos.length} adjunto${adjuntos.length === 1 ? "" : "s"}: ${adjuntos.map(a => a.nombre).join(", ")}` : ""}. El asesor lo está analizando (20 a 60 s). Los adjuntos ya los puedes leer con ver_adjuntos.`);
     // 1) cada original se guarda donde va (Documentación oficial ePRAC o Conocimiento abstracto)
@@ -128,27 +172,29 @@ function Consultar({ onVerSolicitud }) {
       catch (e) { meta.push({ nombre:a.nombre, tipo:a.tipo, destino:a.destino, error:e.message }); }
     }
     // 2) el asesor responde viendo los adjuntos
-    const { data, error } = await supabase.functions.invoke("asesor-cambios", { body:{ pregunta, historial, conversacion:conv,
+    const contextoPrueba = modo === "pruebas" && (cliente || ambiente) ? [cliente && `Cliente: ${cliente}`, ambiente && `Ambiente: ${ambiente}`].filter(Boolean).join(" · ") : undefined;
+    const { data, error } = await supabase.functions.invoke("asesor-cambios", { body:{ pregunta, historial, conversacion:conv, modo, contexto: contextoPrueba,
       adjuntos: [...nuevos, ...contexto], adjuntos_meta: meta.filter(m => !m.error) } });
     const fallo = error || data?.error;
     setTurnos(ts => { const i = ts.findLastIndex(t => t.cargando && t.pregunta === pregunta); return ts.map((t, k) => k !== i ? t : fallo
       ? { ...t, cargando:false, adjuntos: meta, adjModelo: nuevos, error: data?.error || error?.message || "No se pudo consultar al asesor." }
-      : { ...t, cargando:false, adjuntos: meta, adjModelo: nuevos, ...data }); });
+      : { ...t, cargando:false, adjuntos: meta, adjModelo: nuevos, ...data, modo: data?.modo || t.modo }); });
     cargarHilos();
     if (!desdeVoz) { const x = data?.respuesta || {};
       avisarVoz(fallo ? `El asesor no pudo responder la pregunta escrita «${pregunta.slice(0, 200)}»: ${data?.error || error?.message || "error"}.`
-        : `Ya llegó la respuesta del asesor a la pregunta escrita «${pregunta.slice(0, 200)}»: veredicto ${x.veredicto}. ${String(x.resumen || "").slice(0, 500)} Recomendación: ${String(x.recomendacion || "").slice(0, 300)}`, true); }
+        : `Ya llegó la respuesta del asesor a la pregunta escrita «${pregunta.slice(0, 200)}»: ${modo === "pruebas" ? "resultado de la prueba" : "veredicto"} ${x.veredicto}. ${String(x.resumen || "").slice(0, 500)} Recomendación: ${String(x.recomendacion || "").slice(0, 300)}`, true); }
     return fallo ? null : data?.respuesta;
   };
   const enviar = async (q = texto) => {
     const listos = adj.filter(a => !a.error && !a.preparando);
-    const pregunta = q.trim() || (listos.length ? "Analiza los archivos adjuntos: ¿qué muestran y qué implican para el WMS?" : "");
+    const pregunta = q.trim() || (listos.length ? (modo === "pruebas" ? "Esto es lo que envié: ¿llegó y, si no, qué falló?" : "Analiza los archivos adjuntos: ¿qué muestran y qué implican para el WMS?") : "");
     if (!pregunta || cargando || preparando) return;
     setTexto(""); setAdj([]);
     await consultar(pregunta, false, listos);
   };
   const abrirHilo = h => { if (cargando) return; setConv(h.id); setModal(null);
-    setTurnos(h.rows.map(r => ({ pregunta:r.pregunta, respuesta:r.respuesta, modelo:r.modelo, tokens:{ entrada:r.tokens_entrada, salida:r.tokens_salida }, herramientas:r.herramientas, duracion_ms:r.duracion_ms, created_at:r.created_at, adjuntos:r.adjuntos || [] })));
+    setModo(h.ultima.modo === "pruebas" ? "pruebas" : "cambios");
+    setTurnos(h.rows.map(r => ({ pregunta:r.pregunta, modo:r.modo || "cambios", respuesta:r.respuesta, modelo:r.modelo, tokens:{ entrada:r.tokens_entrada, salida:r.tokens_salida }, herramientas:r.herramientas, duracion_ms:r.duracion_ms, created_at:r.created_at, adjuntos:r.adjuntos || [] })));
     rehidratarAdjuntos(h); };
   // Texto de los adjuntos de una conversación guardada: el análisis de Conocimiento abstracto o la solicitud procesada
   const rehidratarAdjuntos = async (h) => {
@@ -186,27 +232,44 @@ function Consultar({ onVerSolicitud }) {
   return <div style={{ display:"grid", gridTemplateColumns:"minmax(0, 1fr) 290px", gap:16, alignItems:"start" }}>
     <style>{`@keyframes asesorPunto { 0%,80%,100% { opacity:.25 } 40% { opacity:1 } }`}</style>
     <div style={{ background:"#fff", border:`1px solid ${DESIGN.border}`, borderRadius:12, display:"flex", flexDirection:"column", height:"calc(100vh - 230px)", minHeight:460, overflow:"hidden" }}>
-      {voz ? <AsesorVoz onConsultar={q => consultar(q, true, [], todosLosAdjuntos().filter(a => !a.enviado))} obtenerAdjuntos={todosLosAdjuntos} avisos={avisosVoz} onCerrar={() => setVoz(false)}/>
-        : <div style={{ display:"flex", justifyContent:"flex-end", padding:"8px 12px 0" }}>
-            <button onClick={() => { setAvisosVoz([]); setVoz(true); }} title="Conversación de voz en tiempo real con el asesor (micrófono)"
-              style={{ fontSize:13, fontWeight:700, color:"#fff", background:"#7c3aed", border:"none", borderRadius:8, padding:"7px 14px", cursor:"pointer", fontFamily:DESIGN.font }}>🎙 Hablar con el asesor</button>
-          </div>}
+      <div style={{ display:"flex", gap:8, alignItems:"center", flexWrap:"wrap", padding:"10px 12px", borderBottom:`1px solid ${DESIGN.border}`, background:`linear-gradient(90deg, ${sk.suave}, #fff)` }}>
+        <div style={{ display:"flex", gap:3, background:DESIGN.sunken2, borderRadius:10, padding:3 }} role="tablist" aria-label="Vista del asesor">
+          {Object.entries(SKINS).map(([id, k]) => { const on = modo === id;
+            return <button key={id} role="tab" aria-selected={on} onClick={() => setModo(id)} disabled={cargando} title={k.titulo}
+              style={{ fontSize:13, fontWeight:on ? 800 : 600, color:on ? "#fff" : DESIGN.inkSoft, background:on ? k.color : "transparent", border:"none", borderRadius:8, padding:"6px 12px", cursor:cargando ? "default" : "pointer", fontFamily:DESIGN.font, whiteSpace:"nowrap" }}>
+              {k.icono} {k.titulo}</button>; })}
+        </div>
+        {modo === "pruebas" && <>
+          <span title={puente?.equipo ? `Puente de datos en ${puente.equipo}` : "Puente de datos"} style={{ fontSize:12, fontWeight:700, color: puenteVivo ? "#15803d" : "#b91c1c", background: puenteVivo ? "#f0fdf4" : "#fef2f2", border:`1px solid ${puenteVivo ? "#bbf7d0" : "#fecaca"}`, borderRadius:999, padding:"3px 10px" }}>
+            ● {puente == null ? "Revisando conexión…" : puenteVivo ? "Conectado a las bases (QA y PROD)" : "Sin conexión a las bases"}</span>
+          {[["Cliente", cliente, setCliente, ["", "EPA", "COFERSA", "MAYOREO"]], ["Ambiente", ambiente, setAmbiente, ["", "QA", "PROD"]]].map(([l, v, set, ops]) =>
+            <select key={l} value={v} onChange={e => set(e.target.value)} title={`${l} de la prueba (se le indica al asesor)`}
+              style={{ fontSize:12.5, padding:"4px 6px", border:`1px solid ${sk.borde}`, borderRadius:7, fontFamily:DESIGN.font, color:DESIGN.ink, background:"#fff" }}>
+              {ops.map(o => <option key={o} value={o}>{o ? `${l}: ${o}` : `${l}: cualquiera`}</option>)}</select>)}
+        </>}
+        {!voz && <button onClick={() => { setAvisosVoz([]); setVoz(true); }} title="Conversación de voz en tiempo real con el asesor (micrófono)"
+          style={{ marginLeft:"auto", fontSize:13, fontWeight:700, color:"#fff", background:sk.color, border:"none", borderRadius:8, padding:"7px 14px", cursor:"pointer", fontFamily:DESIGN.font }}>🎙 Hablar con el asesor</button>}
+      </div>
+      {modo === "pruebas" && puente && !puenteVivo && <div style={{ fontSize:12.5, color:"#991b1b", background:"#fef2f2", borderBottom:"1px solid #fecaca", padding:"6px 12px", lineHeight:1.45 }}>
+        El puente de datos no está encendido{puente.hace != null ? ` (último latido hace ${Math.round(puente.hace / 60)} min${puente.equipo ? ` en ${puente.equipo}` : ""})` : ""}: el asesor responderá con lo que sabe, sin consultar las bases. Se enciende con <code>node puente/puente.js</code> en un equipo de la red de OLO (el despachador lo relanza solo).</div>}
+      {voz && <AsesorVoz onConsultar={q => consultar(q, true, [], todosLosAdjuntos().filter(a => !a.enviado))} obtenerAdjuntos={todosLosAdjuntos} avisos={avisosVoz} onCerrar={() => setVoz(false)}/>}
       <div style={{ flex:1, overflowY:"auto", padding:"18px 18px 8px", display:"flex", flexDirection:"column", gap:14 }}>
         {!turnos.length && <div style={{ margin:"auto 0", textAlign:"center", color:DESIGN.muted }}>
-          <div style={{ fontSize:28, color:"#7c3aed" }}>✦</div>
-          <div style={{ fontSize:15, fontWeight:700, color:DESIGN.ink, marginTop:4 }}>¿Qué cambio quieres hacer en el WMS?</div>
-          <div style={{ fontSize:12.5, marginTop:4, lineHeight:1.5, maxWidth:560, marginInline:"auto" }}>El asesor revisa las solicitudes de cambio a ePRAC, la estructura de las bases, las pantallas y los procesos, y te dice si es viable, qué implica y qué recomienda. Puedes repreguntar sobre la misma idea.</div>
+          <div style={{ fontSize:28, color:sk.color }}>{sk.icono}</div>
+          <div style={{ fontSize:11.5, fontWeight:800, color:sk.color, letterSpacing:"0.08em", textTransform:"uppercase", marginTop:2 }}>{sk.titulo}</div>
+          <div style={{ fontSize:15, fontWeight:700, color:DESIGN.ink, marginTop:4 }}>{sk.pregunta}</div>
+          <div style={{ fontSize:12.5, marginTop:4, lineHeight:1.5, maxWidth:580, marginInline:"auto" }}>{sk.sub}</div>
           <div style={{ display:"flex", flexDirection:"column", gap:6, alignItems:"center", marginTop:14 }}>
-            {EJEMPLOS.map(x => <button key={x} onClick={() => enviar(x)} style={{ fontSize:12.5, color:"#6d28d9", background:"#faf5ff", border:"1px solid #ede9fe", borderRadius:999, padding:"6px 14px", cursor:"pointer", fontFamily:DESIGN.font }}>{x}</button>)}
+            {sk.ejemplos.map(x => <button key={x} onClick={() => enviar(x)} style={{ fontSize:12.5, color:sk.color, background:sk.suave, border:`1px solid ${sk.borde}`, borderRadius:999, padding:"6px 14px", cursor:"pointer", fontFamily:DESIGN.font }}>{x}</button>)}
           </div>
         </div>}
         {turnos.map((t, i) => <Fragment key={i}>
-          <div style={{ alignSelf:"flex-end", maxWidth:"75%", background:"#7c3aed", color:"#fff", borderRadius:"14px 14px 4px 14px", padding:"9px 13px", fontSize:13.5, lineHeight:1.5, whiteSpace:"pre-wrap" }}>{t.pregunta}
+          <div style={{ alignSelf:"flex-end", maxWidth:"75%", background:SKINS[t.modo || "cambios"].color, color:"#fff", borderRadius:"14px 14px 4px 14px", padding:"9px 13px", fontSize:13.5, lineHeight:1.5, whiteSpace:"pre-wrap" }}>{t.pregunta}
             {t.adjuntos?.length > 0 && <div style={{ display:"grid", gap:3, marginTop:6, whiteSpace:"normal" }}>{t.adjuntos.map((a, k) => <div key={k} style={{ fontSize:11.5, background:"rgba(255,255,255,0.16)", borderRadius:6, padding:"3px 7px" }}>
               {ICONO_ADJ[a.tipo] || "📎"} {a.nombre} <span style={{ opacity:0.85 }}>→ {a.error ? `no se guardó: ${a.error}` : t.cargando && !a.ref ? `guardando en ${DESTINOS[a.destino]}…` : `guardado en ${DESTINOS[a.destino]}`}</span></div>)}</div>}
           </div>
           {t.cargando ? <div style={{ alignSelf:"flex-start", maxWidth:"80%", background:DESIGN.sunken, border:`1px solid ${DESIGN.border}`, borderRadius:"14px 14px 14px 4px", padding:"10px 14px", fontSize:13, color:DESIGN.inkSoft }}>
-              <span style={{ fontWeight:700, color:"#7c3aed" }}>✦ Asesor</span> está revisando solicitudes, tablas, pantallas y procesos
+              <span style={{ fontWeight:700, color:SKINS[t.modo || "cambios"].color }}>{SKINS[t.modo || "cambios"].icono} Asesor</span> {SKINS[t.modo || "cambios"].pensando}
               <span style={{ marginLeft:4 }}>{[0, 1, 2].map(k => <span key={k} style={{ animation:`asesorPunto 1.2s ${k * 0.2}s infinite` }}>•</span>)}</span>
               <span style={{ marginLeft:8, fontSize:11.5, color:DESIGN.muted }}>{seg} s</span>
             </div>
@@ -230,39 +293,39 @@ function Consultar({ onVerSolicitud }) {
       </div>}
       <div onDragOver={e => { e.preventDefault(); setArrastre(true); }} onDragLeave={() => setArrastre(false)} onDrop={e => { e.preventDefault(); setArrastre(false); agregarArchivos(e.dataTransfer.files); }}
         style={{ borderTop:`1px solid ${DESIGN.border}`, padding:"10px 12px", display:"flex", gap:8, alignItems:"flex-end", background: arrastre ? "#faf5ff" : "transparent" }}>
-        <button onClick={() => inputArchivos.current?.click()} disabled={cargando} title={`Adjuntar fotos, capturas, videos cortos, PDF, Word o correos (hasta ${MAX_MB} MB c/u). También puedes arrastrarlos o pegar una captura.`}
+        <button onClick={() => inputArchivos.current?.click()} disabled={cargando} title={`Adjuntar fotos, capturas, videos cortos, PDF, Word, Excel (p. ej. los registros de una prueba) o correos (hasta ${MAX_MB} MB c/u). También puedes arrastrarlos o pegar una captura.`}
           style={{ ...btn, background:DESIGN.sunken2, color:DESIGN.inkSoft, padding:"10px 12px", fontSize:15 }}>📎</button>
-        <input ref={inputArchivos} type="file" multiple accept="image/*,video/*,.pdf,.docx,.txt,.eml,.md,.csv" style={{ display:"none" }} onChange={e => { agregarArchivos(e.target.files); e.target.value = ""; }}/>
+        <input ref={inputArchivos} type="file" multiple accept="image/*,video/*,.pdf,.docx,.xlsx,.xlsm,.txt,.eml,.md,.csv" style={{ display:"none" }} onChange={e => { agregarArchivos(e.target.files); e.target.value = ""; }}/>
         <textarea value={texto} onChange={e => setTexto(e.target.value)} rows={Math.min(5, Math.max(1, texto.split("\n").length))}
           onPaste={e => { const imgs = [...(e.clipboardData?.files || [])].filter(f => f.type.startsWith("image/")); if (imgs.length) { e.preventDefault(); agregarArchivos(imgs.map((f, i) => new File([f], `captura-${Date.now()}-${i}.png`, { type:f.type }))); } }}
           onKeyDown={e => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); enviar(); } }}
-          placeholder={turnos.length ? "Repregunta o afina el cambio… (Enter para enviar, Shift+Enter para salto de línea)" : "Describe el cambio o el problema…"}
+          placeholder={turnos.length ? (modo === "pruebas" ? "Sigue con la prueba: pega lo que enviaste, otro número, «¿y en PROD?»… (Enter para enviar)" : "Repregunta o afina el cambio… (Enter para enviar, Shift+Enter para salto de línea)") : sk.placeholder}
           style={{ flex:1, boxSizing:"border-box", fontSize:14, fontFamily:DESIGN.font, padding:"9px 12px", border:`1px solid ${DESIGN.borderStrong}`, borderRadius:10, resize:"none", lineHeight:1.45 }}/>
-        <button onClick={() => enviar()} disabled={cargando || preparando || (!texto.trim() && !adj.some(a => !a.error))} style={{ ...btn, color:"#fff", background: cargando || preparando || (!texto.trim() && !adj.some(a => !a.error)) ? "#c4b5fd" : "#7c3aed", padding:"10px 16px" }}>{cargando ? "…" : preparando ? "Preparando…" : "Enviar"}</button>
+        <button onClick={() => enviar()} disabled={cargando || preparando || (!texto.trim() && !adj.some(a => !a.error))} style={{ ...btn, color:"#fff", background: cargando || preparando || (!texto.trim() && !adj.some(a => !a.error)) ? sk.claro : sk.color, padding:"10px 16px" }}>{cargando ? "…" : preparando ? "Preparando…" : "Enviar"}</button>
       </div>
     </div>
 
     <aside style={{ background:"#fff", border:`1px solid ${DESIGN.border}`, borderRadius:12, padding:"12px 14px", position:"sticky", top:16, maxHeight:"calc(100vh - 230px)", overflowY:"auto" }}>
-      <button onClick={nueva} disabled={cargando} style={{ ...btn, width:"100%", color:"#7c3aed", background:"#faf5ff", border:"1px solid #ddd6fe", marginBottom:10 }}>＋ Nueva conversación</button>
+      <button onClick={nueva} disabled={cargando} style={{ ...btn, width:"100%", color:sk.color, background:sk.suave, border:`1px solid ${sk.borde}`, marginBottom:10 }}>＋ Nueva conversación</button>
       <div style={{ fontSize:11, fontWeight:700, color:DESIGN.muted, letterSpacing:"0.08em", marginBottom:6 }}>CONVERSACIONES</div>
       {!hilos.length && <div style={{ fontSize:12.5, color:DESIGN.muted }}>Todavía no hay conversaciones.</div>}
-      {hilos.map(h => { const v = VEREDICTO[h.ultima.respuesta?.veredicto] || VEREDICTO.falta_informacion, activo = h.id === conv;
+      {hilos.map(h => { const v = veredictoDe(h.ultima), activo = h.id === conv, hk = SKINS[h.ultima.modo === "pruebas" ? "pruebas" : "cambios"];
         return <div key={h.id} style={{ position:"relative" }}>
         {isAdmin && <button onClick={() => eliminarHilo(h)} title="Eliminar conversación (solo admin): también sale de la base de conocimiento"
           style={{ position:"absolute", right:2, top:6, zIndex:1, background:"none", border:"none", color:DESIGN.mutedSoft, cursor:"pointer", fontSize:13, padding:"2px 4px" }}>🗑</button>}
         <button onClick={() => abrirHilo(h)} style={{ display:"block", width:"100%", textAlign:"left", paddingRight:22, background: activo ? "#faf5ff" : "none", border:"none", borderRadius:8, borderBottom:`1px solid ${DESIGN.border}`, padding:"8px 6px", cursor:"pointer", fontFamily:DESIGN.font }}>
           <div style={{ fontSize:12.5, color:DESIGN.ink, lineHeight:1.35, overflow:"hidden", display:"-webkit-box", WebkitLineClamp:2, WebkitBoxOrient:"vertical", fontWeight: activo ? 700 : 400 }}>{h.rows[0].pregunta}</div>
-          <div style={{ fontSize:11, marginTop:3 }}><b style={{ color:v.color }}>{v.label}</b> <span style={{ color:DESIGN.muted }}>· {h.rows.length > 1 ? `${h.rows.length} mensajes · ` : ""}{fecha(h.ultima.created_at)}</span></div>
+          <div style={{ fontSize:11, marginTop:3 }}><span title={hk.titulo} style={{ color:hk.color, fontWeight:700 }}>{hk.icono} {hk.corto}</span> · <b style={{ color:v.color }}>{v.label}</b> <span style={{ color:DESIGN.muted }}>· {h.rows.length > 1 ? `${h.rows.length} mensajes · ` : ""}{fecha(h.ultima.created_at)}</span></div>
         </button></div>; })}
     </aside>
 
     {modal && <div onClick={() => setModal(null)} style={{ position:"fixed", inset:0, background:"rgba(15,23,42,.45)", zIndex:900, display:"flex", alignItems:"flex-start", justifyContent:"center", padding:"4vh 16px", overflowY:"auto" }}>
       <div onClick={e => e.stopPropagation()} style={{ width:"min(1000px, 100%)", background:"#fff", borderRadius:14, boxShadow:"0 24px 60px rgba(15,23,42,.3)", padding:"6px 8px 12px" }}>
         <div style={{ display:"flex", justifyContent:"space-between", alignItems:"center", padding:"8px 12px 0" }}>
-          <span style={{ fontSize:12, fontWeight:700, color:"#7c3aed", letterSpacing:"0.06em" }}>✦ ANÁLISIS COMPLETO</span>
+          <span style={{ fontSize:12, fontWeight:700, color:SKINS[esPrueba(modal) ? "pruebas" : "cambios"].color, letterSpacing:"0.06em" }}>{esPrueba(modal) ? "⚗ RESULTADO DE LA PRUEBA" : "✦ ANÁLISIS COMPLETO"}</span>
           <button onClick={() => setModal(null)} title="Cerrar (Esc)" style={{ background:"none", border:"none", fontSize:18, color:DESIGN.muted, cursor:"pointer" }}>✕</button>
         </div>
-        <Resultado r={modal} onVerSolicitud={id => { setModal(null); onVerSolicitud(id); }}/>
+        {esPrueba(modal) ? <ResultadoPrueba r={modal}/> : <Resultado r={modal} onVerSolicitud={id => { setModal(null); onVerSolicitud(id); }}/>}
       </div>
     </div>}
   </div>;
@@ -270,20 +333,75 @@ function Consultar({ onVerSolicitud }) {
 
 // Respuesta del asesor como burbuja: veredicto, resumen y recomendación; el resto en el modal
 function Burbuja({ t, onVer }) {
-  const x = t.respuesta || {}, v = VEREDICTO[x.veredicto] || VEREDICTO.falta_informacion;
+  const x = t.respuesta || {}, v = veredictoDe(t), k = SKINS[esPrueba(t) ? "pruebas" : "cambios"], prueba = esPrueba(t);
   return <div style={{ alignSelf:"flex-start", maxWidth:"82%", background:"#fff", border:`1px solid ${DESIGN.border}`, borderLeft:`4px solid ${v.color}`, borderRadius:"14px 14px 14px 4px", padding:"11px 14px", boxShadow:DESIGN.shadowCard }}>
     <div style={{ display:"flex", gap:8, alignItems:"center", flexWrap:"wrap", marginBottom:6 }}>
-      <span style={{ fontSize:12, fontWeight:700, color:"#7c3aed" }}>✦ Asesor</span>
+      <span style={{ fontSize:12, fontWeight:700, color:k.color }}>{k.icono} {prueba ? "Asesor de pruebas" : "Asesor"}</span>
       <span style={{ fontSize:12, fontWeight:800, color:v.color, background:v.bg, border:`1px solid ${v.color}55`, borderRadius:6, padding:"2px 9px" }}>{v.label}</span>
+      {prueba && x.responsable && x.responsable !== "nadie" && <span style={{ fontSize:11.5, color:DESIGN.inkSoft }}>Lo resuelve: <b>{RESPONSABLE[x.responsable] || x.responsable}</b></span>}
     </div>
+    {prueba && x.recorrido?.length > 0 && <div style={{ display:"flex", gap:4, flexWrap:"wrap", margin:"2px 0 8px" }}>{x.recorrido.map((e, i) => <span key={i} title={`${e.sistema}: ${e.detalle}`}
+      style={{ fontSize:11.5, fontWeight:600, color:ESTADO_ETAPA[e.estado]?.color || DESIGN.muted, background:(ESTADO_ETAPA[e.estado]?.color || "#64748b") + "12", border:`1px solid ${(ESTADO_ETAPA[e.estado]?.color || "#64748b")}40`, borderRadius:6, padding:"2px 8px" }}>
+      {ESTADO_ETAPA[e.estado]?.icono || "·"} {e.etapa}</span>)}</div>}
     {x.resumen && <div style={{ fontSize:13.5, color:DESIGN.ink, lineHeight:1.55 }}>{x.resumen}</div>}
+    {prueba && x.informacion_necesaria?.length > 0 && <div style={{ fontSize:12.5, color:"#92400e", lineHeight:1.5, marginTop:8, background:"#fffbeb", border:"1px solid #fde68a", borderRadius:8, padding:"7px 10px" }}>
+      <b>Para seguir, mándame:</b><ul style={{ margin:"3px 0 0", paddingLeft:18 }}>{x.informacion_necesaria.map((p, i) => <li key={i}>{p}</li>)}</ul></div>}
     {x.recomendacion && <div style={{ fontSize:12.5, color:DESIGN.inkSoft, lineHeight:1.5, marginTop:8, background:v.bg, borderRadius:8, padding:"7px 10px" }}><b style={{ color:v.color }}>Recomendación: </b>{x.recomendacion}</div>}
     <div style={{ display:"flex", gap:10, alignItems:"center", flexWrap:"wrap", marginTop:9 }}>
-      <button onClick={onVer} style={{ ...btn, fontSize:12, color:"#fff", background:"#7c3aed", padding:"5px 12px" }}>Ver análisis completo</button>
+      <button onClick={onVer} style={{ ...btn, fontSize:12, color:"#fff", background:k.color, padding:"5px 12px" }}>{prueba ? "Ver evidencia completa" : "Ver análisis completo"}</button>
       <span style={{ fontSize:11, color:DESIGN.muted }}>
-        {[x.implicaciones?.length && `${x.implicaciones.length} implicaciones`, x.solicitudes_relacionadas?.length && `${x.solicitudes_relacionadas.length} precedentes`, x.fuentes?.length && `${x.fuentes.length} fuentes`, t.duracion_ms && `${Math.round(t.duracion_ms / 1000)} s`].filter(Boolean).join(" · ")}
+        {[prueba && x.consultas_bd?.length && `${x.consultas_bd.length} consultas a las bases`, prueba && x.causas_probables?.length && `${x.causas_probables.length} causas probables`, x.implicaciones?.length && `${x.implicaciones.length} implicaciones`, x.solicitudes_relacionadas?.length && `${x.solicitudes_relacionadas.length} precedentes`, x.fuentes?.length && `${x.fuentes.length} fuentes`, t.duracion_ms && `${Math.round(t.duracion_ms / 1000)} s`].filter(Boolean).join(" · ")}
       </span>
     </div>
+  </div>;
+}
+
+const ESTADO_ETAPA = { ok:{ icono:"✓", color:"#15803d", label:"OK" }, error:{ icono:"✕", color:"#b91c1c", label:"Error" }, pendiente:{ icono:"…", color:"#b45309", label:"Pendiente" },
+  no_encontrado:{ icono:"∅", color:"#b91c1c", label:"No encontrado" }, no_verificado:{ icono:"?", color:"#64748b", label:"Sin verificar" } };
+// Resultado de la vista de pruebas: recorrido del documento por las bases, causas, lo que falta y la evidencia
+function ResultadoPrueba({ r }) {
+  const x = r.respuesta || {}, v = veredictoDe(r);
+  const [verHerr, setVerHerr] = useState(false);
+  return <div style={{ marginTop:14, background:"#fff", border:`1px solid ${DESIGN.border}`, borderTop:`4px solid ${v.color}`, borderRadius:12, padding:"16px 18px" }}>
+    {r.pregunta && <div style={{ fontSize:12, color:DESIGN.muted, marginBottom:8 }}>«{r.pregunta}»</div>}
+    <div style={{ display:"flex", gap:10, alignItems:"center", flexWrap:"wrap" }}>
+      <span style={{ fontSize:14, fontWeight:800, color:v.color, background:v.bg, border:`1px solid ${v.color}55`, borderRadius:8, padding:"5px 12px" }}>{v.label}</span>
+      {x.reformulacion && <span style={{ fontSize:13.5, color:DESIGN.inkSoft }}>{x.reformulacion}</span>}
+      {x.responsable && <span style={{ fontSize:12.5, color:DESIGN.inkSoft, marginLeft:"auto" }}>Lo resuelve: <b style={{ color:DESIGN.ink }}>{RESPONSABLE[x.responsable] || x.responsable}</b></span>}
+    </div>
+    {x.resumen && <p style={{ fontSize:14.5, color:DESIGN.ink, lineHeight:1.6, margin:"12px 0 0", fontWeight:500 }}>{x.resumen}</p>}
+    {x.recorrido?.length > 0 && <Caja titulo="Recorrido del documento">
+      <div style={{ display:"grid", gap:0, borderLeft:`2px solid ${DESIGN.border}`, marginLeft:8 }}>{x.recorrido.map((e, i) => { const k = ESTADO_ETAPA[e.estado] || ESTADO_ETAPA.no_verificado;
+        return <div key={i} style={{ position:"relative", padding:"6px 0 8px 18px" }}>
+          <span style={{ position:"absolute", left:-10, top:6, width:18, height:18, borderRadius:999, background:"#fff", border:`2px solid ${k.color}`, color:k.color, fontSize:11, fontWeight:800, display:"grid", placeItems:"center" }}>{k.icono}</span>
+          <div style={{ fontSize:13.5, fontWeight:700, color:DESIGN.ink }}>{e.etapa} <span style={{ fontSize:11.5, fontWeight:700, color:k.color }}>· {k.label}</span></div>
+          <div style={{ fontSize:11.5, color:DESIGN.muted, fontFamily:"ui-monospace, monospace" }}>{e.sistema}</div>
+          <div style={{ fontSize:13, color:DESIGN.inkSoft, lineHeight:1.5 }}>{e.detalle}</div>
+        </div>; })}</div></Caja>}
+    {x.causas_probables?.length > 0 && <Caja titulo="Causas probables">
+      <table style={{ width:"100%", borderCollapse:"collapse", border:`1px solid ${DESIGN.border}` }}>
+        <thead><tr>{["Causa", "Probabilidad", "Evidencia", "Cómo confirmarlo"].map(h => <th key={h} style={th}>{h}</th>)}</tr></thead>
+        <tbody>{x.causas_probables.map((c, k) => <tr key={k}><td style={{ ...td, fontWeight:600 }}>{c.causa}</td>
+          <td style={td}><span style={{ fontSize:11, fontWeight:700, color:SEV[c.probabilidad] === "#15803d" ? "#64748b" : SEV[c.probabilidad] || DESIGN.muted, textTransform:"uppercase" }}>{c.probabilidad}</span></td>
+          <td style={td}>{c.evidencia}</td><td style={td}>{c.como_confirmar}</td></tr>)}</tbody>
+      </table></Caja>}
+    {x.informacion_necesaria?.length > 0 && <Caja titulo="Para seguir, hace falta">
+      <ul style={{ margin:0, paddingLeft:18, display:"grid", gap:3 }}>{x.informacion_necesaria.map((p, k) => <li key={k} style={{ fontSize:13, color:"#92400e" }}>{p}</li>)}</ul></Caja>}
+    {x.recomendacion && <div style={{ marginTop:12, background:v.bg, border:`1px solid ${v.color}33`, borderRadius:9, padding:"10px 14px", fontSize:13.5, color:DESIGN.ink, lineHeight:1.55 }}><b style={{ color:v.color }}>Qué hacer: </b>{x.recomendacion}</div>}
+    {x.consultas_bd?.length > 0 && <Caja titulo={`Evidencia en las bases · ${x.consultas_bd.length} consultas`}>
+      <table style={{ width:"100%", borderCollapse:"collapse", border:`1px solid ${DESIGN.border}` }}>
+        <thead><tr>{["Base", "Qué se consultó", "Resultado"].map(h => <th key={h} style={th}>{h}</th>)}</tr></thead>
+        <tbody>{x.consultas_bd.map((c, k) => <tr key={k}><td style={{ ...td, whiteSpace:"nowrap", fontFamily:"ui-monospace, monospace", fontSize:12 }}>{c.base}</td><td style={td}>{c.que}</td><td style={td}>{c.resultado}</td></tr>)}</tbody>
+      </table></Caja>}
+    {x.consultas_previas?.length > 0 && <Caja titulo="Se apoyó en consultas anteriores">
+      <div style={{ display:"grid", gap:4 }}>{x.consultas_previas.map(c => <div key={c.id} style={{ fontSize:12.5, color:DESIGN.inkSoft }}><b style={{ color:DESIGN.ink }}>Consulta del {c.fecha}</b> — {c.uso}</div>)}</div></Caja>}
+    {x.analisis && <Caja titulo="Análisis"><div style={{ background:DESIGN.sunken, borderRadius:9, padding:"8px 14px" }}><Markdown texto={x.analisis}/></div></Caja>}
+    {x.fuentes?.length > 0 && <Caja titulo={`Fuentes · ${x.fuentes.length}`}><div style={{ display:"flex", gap:5, flexWrap:"wrap" }}>{x.fuentes.map(f => <span key={f.id} style={{ fontSize:11.5, color:"#475569", background:"#47556912", border:"1px solid #47556940", borderRadius:5, padding:"2px 8px" }}>{f.titulo || f.id}</span>)}</div></Caja>}
+    <div style={{ marginTop:14, paddingTop:10, borderTop:`1px solid ${DESIGN.border}`, fontSize:11.5, color:DESIGN.muted, display:"flex", gap:10, flexWrap:"wrap", alignItems:"center" }}>
+      <span>{r.modelo} · {r.tokens?.entrada ? `${Math.round(r.tokens.entrada / 1000)}k tokens de entrada, ${((r.tokens.salida || 0) / 1000).toFixed(1)}k de salida` : ""}{r.duracion_ms ? ` · ${Math.round(r.duracion_ms / 1000)} s` : ""}</span>
+      {r.herramientas?.length > 0 && <button onClick={() => setVerHerr(v => !v)} style={{ background:"none", border:"none", padding:0, color:"#2563eb", cursor:"pointer", fontFamily:DESIGN.font, fontSize:11.5 }}>{verHerr ? "▾" : "▸"} {r.herramientas.length} consultas del agente</button>}
+    </div>
+    {verHerr && <ol style={{ margin:"6px 0 0", paddingLeft:20, fontSize:11.5, color:DESIGN.inkSoft }}>{r.herramientas.map((h, k) => <li key={k}><code>{h.herramienta}</code> {JSON.stringify(h.args)}</li>)}</ol>}
   </div>;
 }
 
@@ -340,21 +458,122 @@ function DocumentacionEprac({ verSol, setVerSol }) {
   useEffect(() => {
     let vivo = true;
     Promise.all([supabase.from("solicitudes_cambio").select("id", { count:"exact", head:true }),
-      supabase.from("asesor_docs").select("id", { count:"exact", head:true }).eq("tipo", "desarrollo")])
-      .then(([a, b]) => { if (vivo) setN({ solicitudes:a.count, desarrollos:b.count }); });
+      supabase.from("asesor_docs").select("id", { count:"exact", head:true }).eq("tipo", "desarrollo"),
+      supabase.from("asesor_docs").select("id", { count:"exact", head:true }).eq("tipo", "planilla").eq("meta->>categoria", "libro")])
+      .then(([a, b, c]) => { if (vivo) setN({ solicitudes:a.count, desarrollos:b.count, excel:c.count }); });
     return () => { vivo = false; };
   }, []);
   const verSolicitud = (id) => { setVerSol(id); setSec("solicitudes"); };
   return <div>
-    <EpracCargador onVerSolicitud={verSolicitud} onVerDesarrollos={() => setSec("desarrollos")}/>
+    <EpracCargador onVerSolicitud={verSolicitud} onVerDesarrollos={() => setSec("desarrollos")} onVerExcel={() => setSec("excel")}/>
     <div style={{ display:"flex", gap:6, margin:"4px 0 12px" }}>
-      {[["solicitudes", "Solicitudes de cambio", n.solicitudes], ["desarrollos", "Documentación de desarrollos", n.desarrollos]].map(([id, l, c]) => {
+      {[["solicitudes", "Solicitudes de cambio", n.solicitudes], ["desarrollos", "Documentación de desarrollos", n.desarrollos], ["excel", "Interfaces y Excel", n.excel]].map(([id, l, c]) => {
         const on = sec === id;
         return <button key={id} onClick={() => setSec(id)} style={{ padding:"7px 16px", borderRadius:8, border:`1px solid ${on ? DESIGN.ink : DESIGN.border}`, background:on ? DESIGN.ink : "#fff", color:on ? "#fff" : DESIGN.inkSoft, fontWeight:on ? 700 : 500, fontSize:14, cursor:"pointer", fontFamily:DESIGN.font }}>
           {l}{c != null && <span style={{ opacity:0.7, marginLeft:6 }}>{c}</span>}</button>;
       })}
     </div>
-    {sec === "solicitudes" ? <Solicitudes key={verSol || "todas"} abrir={verSol}/> : <Desarrollos onVerSolicitud={verSolicitud}/>}
+    {sec === "solicitudes" ? <Solicitudes key={verSol || "todas"} abrir={verSol}/> : sec === "excel" ? <InterfacesExcel/> : <Desarrollos onVerSolicitud={verSolicitud}/>}
+  </div>;
+}
+
+// ── Interfaces y Excel: los Excel cargados, hoja por hoja. Las especificaciones de
+// interfaces (interfaces_spec) se muestran con su estructura real en PROD y QA y
+// con los riesgos que anticipan; las hojas de datos, con su perfil de columnas.
+const SEV_ENVIO = { alta:{ label:"Falla el envío", color:"#b91c1c", bg:"#fef2f2" }, media:{ label:"Riesgo", color:"#b45309", bg:"#fffbeb" }, baja:{ label:"Aviso", color:"#475569", bg:"#f1f5f9" } };
+function InterfacesExcel() {
+  const [libros, setLibros] = useState(null);
+  const [specs, setSpecs] = useState([]);
+  const [abierta, setAbierta] = useState(null);     // id de interfaces_spec o de la hoja de datos
+  const [detalle, setDetalle] = useState({});        // id → fila completa / texto
+  const [q, setQ] = useState("");
+  const [verOcultas, setVerOcultas] = useState(false);
+  useEffect(() => {
+    let vivo = true;
+    Promise.all([supabase.from("asesor_docs").select("id,titulo,meta").eq("tipo", "planilla").eq("meta->>categoria", "libro"),
+      supabase.from("interfaces_spec").select("id,cliente,interfaz,tabla_bd,hoja,oculta,documento,direccion,descripcion,hallazgos,snapshot")])
+      .then(([a, b]) => { if (!vivo) return; setLibros((a.data || []).sort((x, y) => String(y.meta?.fecha || "").localeCompare(String(x.meta?.fecha || "")))); setSpecs(b.data || []); });
+    return () => { vivo = false; };
+  }, []);
+  if (libros === null) return <div style={{ color:DESIGN.muted, fontSize:13 }}>Cargando…</div>;
+  if (!libros.length) return <div style={{ fontSize:13.5, color:DESIGN.muted, padding:"10px 0" }}>Todavía no hay Excel cargados. Cárgalos arriba (.xlsx): se leen todas las hojas y, si son la guía de interfaces de ePRAC, cada interfaz se cruza con la estructura real de QA y producción.</div>;
+  const abrir = async (id, esSpec) => {
+    if (abierta === id) { setAbierta(null); return; }
+    setAbierta(id);
+    if (detalle[id]) return;
+    const { data } = esSpec ? await supabase.from("interfaces_spec").select("campos,ambientes,notas,origen").eq("id", id).maybeSingle()
+      : await supabase.from("asesor_docs").select("texto,meta").eq("id", id).maybeSingle();
+    setDetalle(d => ({ ...d, [id]: data || {} }));
+  };
+  const descargar = async (m) => {
+    const { data } = await supabase.storage.from("eprac-docs").createSignedUrl(m.carga_path, 300, { download: m.archivo?.split("/").pop() || true });
+    if (data?.signedUrl) window.open(data.signedUrl, "_blank", "noopener");
+  };
+  const nq = q.trim().toLowerCase();
+  const cuenta = hs => ["alta", "media", "baja"].map(k => [k, (hs || []).filter(h => h.severidad === k).length]).filter(([, n]) => n);
+  const chip = (txt, c) => <span style={{ fontSize:11.5, fontWeight:700, color:c, background:c + "14", border:`1px solid ${c}33`, borderRadius:5, padding:"1px 7px", whiteSpace:"nowrap" }}>{txt}</span>;
+  return <div>
+    <div style={{ display:"flex", gap:10, alignItems:"center", flexWrap:"wrap", marginBottom:10 }}>
+      <input value={q} onChange={e => setQ(e.target.value)} placeholder="Buscar interfaz, hoja o campo…" style={{ fontSize:13, padding:"7px 10px", border:`1px solid ${DESIGN.borderStrong}`, borderRadius:7, fontFamily:DESIGN.font, width:280 }}/>
+      <label style={{ fontSize:12.5, color:DESIGN.inkSoft, display:"flex", gap:5, alignItems:"center", cursor:"pointer" }}><input type="checkbox" checked={verOcultas} onChange={e => setVerOcultas(e.target.checked)}/> Ver hojas ocultas del Excel</label>
+      <span style={{ fontSize:12.5, color:DESIGN.muted, flex:"1 1 320px" }}>Pregúntale al asesor «¿qué pasa si mando esta OC a QA / a producción?» y adjunta o pega los datos: valida cada campo contra estas especificaciones y contra la estructura real de cada ambiente.</span>
+    </div>
+    {libros.map(l => { const m = l.meta || {}, hojas = (m.hojas || []).filter(h => verOcultas || !h.oculta);
+      const visibles = hojas.filter(h => !nq || JSON.stringify(h).toLowerCase().includes(nq));
+      return <div key={l.id} style={{ background:"#fff", border:`1px solid ${DESIGN.border}`, borderRadius:10, padding:"12px 14px", marginBottom:12 }}>
+        <div style={{ display:"flex", gap:8, alignItems:"baseline", flexWrap:"wrap" }}>
+          <span style={{ fontSize:15.5, fontWeight:700, color:DESIGN.ink }}>📊 {l.titulo}</span>
+          {m.cliente && chip(m.cliente, "#7c3aed")}
+          {chip(m.clase === "interfaces" ? "Guía de interfaces" : "Datos", m.clase === "interfaces" ? "#2563eb" : "#475569")}
+          <span style={{ fontSize:12, color:DESIGN.muted }}>{(m.hojas || []).length} hojas · {m.fuente}{m.fecha ? ` · ${new Date(m.fecha).toLocaleDateString("es-CR")}` : ""}</span>
+          {m.carga_path && <button onClick={() => descargar(m)} style={{ ...btn, background:DESIGN.sunken2, color:DESIGN.inkSoft, padding:"3px 9px", marginLeft:"auto" }}>Descargar</button>}
+        </div>
+        {m.alertas > 0 && <div style={{ fontSize:13, color:"#991b1b", background:"#fef2f2", border:"1px solid #fecaca", borderRadius:8, padding:"7px 10px", marginTop:8, lineHeight:1.5 }}>
+          <b>{m.alertas} riesgos harían fallar un envío</b> según la estructura real de las bases (tamaños, tipos, columnas que no existen u obligatorios no documentados). Ábrelos por interfaz.</div>}
+        <table style={{ width:"100%", borderCollapse:"collapse", marginTop:8 }}>
+          <thead><tr>{["Hoja", "Contenido", "Tabla real", "Riesgos al enviar", ""].map(h => <th key={h} style={th}>{h}</th>)}</tr></thead>
+          <tbody>{visibles.map(h => { const sp = specs.find(x => x.id === h.id), id = h.id, ab = abierta === id, d = detalle[id];
+            return <Fragment key={id}>
+              <tr onClick={() => abrir(id, h.tipo === "interfaz")} style={{ cursor:"pointer", background: ab ? DESIGN.sunken : "transparent" }}>
+                <td style={{ fontSize:13, fontWeight:600, color:DESIGN.ink, padding:"7px 10px", borderBottom:`1px solid ${DESIGN.sunken2}` }}>{h.hoja}{h.oculta && <span style={{ fontWeight:500, color:DESIGN.mutedSoft }}> · oculta</span>}</td>
+                <td style={{ fontSize:12.5, color:DESIGN.inkSoft, padding:"7px 10px", borderBottom:`1px solid ${DESIGN.sunken2}` }}>{h.tipo === "interfaz" ? <><b>{h.interfaz}</b> · {h.direccion || "—"} · {h.campos} campos</> : `Datos · ${h.filas} filas · ${h.columnas} columnas`}</td>
+                <td style={{ fontSize:12.5, color:DESIGN.inkSoft, padding:"7px 10px", borderBottom:`1px solid ${DESIGN.sunken2}`, fontFamily:"ui-monospace, monospace" }}>{h.tipo === "interfaz" ? (h.tabla_bd || <span style={{ color:"#b91c1c", fontFamily:DESIGN.font }}>no existe</span>) : "—"}</td>
+                <td style={{ padding:"7px 10px", borderBottom:`1px solid ${DESIGN.sunken2}` }}><div style={{ display:"flex", gap:4, flexWrap:"wrap" }}>{sp ? cuenta(sp.hallazgos).map(([k, n]) => <Fragment key={k}>{chip(`${n} ${SEV_ENVIO[k].label.toLowerCase()}`, SEV_ENVIO[k].color)}</Fragment>) : null}{sp && !sp.hallazgos?.length && chip("Sin diferencias", "#15803d")}</div></td>
+                <td style={{ fontSize:13, color:DESIGN.muted, padding:"7px 10px", borderBottom:`1px solid ${DESIGN.sunken2}` }}>{ab ? "▾" : "▸"}</td>
+              </tr>
+              {ab && <tr><td colSpan={5} style={{ padding:"10px 12px", background:DESIGN.sunken, borderBottom:`1px solid ${DESIGN.border}` }}>
+                {!d ? <span style={{ fontSize:13, color:DESIGN.muted }}>Cargando…</span> : h.tipo === "interfaz" ? <DetalleInterfaz sp={sp} d={d}/>
+                  : <pre style={{ whiteSpace:"pre-wrap", fontSize:12.5, lineHeight:1.5, color:DESIGN.inkSoft, margin:0, maxHeight:420, overflowY:"auto", fontFamily:DESIGN.font }}>{d.texto}</pre>}
+              </td></tr>}
+            </Fragment>; })}</tbody>
+        </table>
+      </div>; })}
+  </div>;
+}
+function DetalleInterfaz({ sp, d }) {
+  const bases = ["PROD", "QA"].flatMap(a => (d.ambientes?.[a] || []).map(b => ({ a, ...b })));
+  const col = (b, k) => b.columnas ? Object.entries(b.columnas).find(([c]) => c.toUpperCase() === k)?.[1] : null;
+  const riesgoDe = k => (sp?.hallazgos || []).filter(h => h.campo === k);
+  const td = { fontSize:12, color:DESIGN.inkSoft, padding:"5px 7px", borderBottom:`1px solid ${DESIGN.border}`, verticalAlign:"top" };
+  return <div>
+    {sp?.descripcion && <p style={{ fontSize:13, color:DESIGN.inkSoft, margin:"0 0 8px", lineHeight:1.5 }}>{sp.descripcion}{d.origen ? <> · <b>Origen:</b> {d.origen}</> : null}</p>}
+    {sp?.hallazgos?.length > 0 && <div style={{ display:"grid", gap:5, marginBottom:10 }}>{sp.hallazgos.map((h, i) => <div key={i} style={{ fontSize:12.5, lineHeight:1.45, color:SEV_ENVIO[h.severidad].color, background:SEV_ENVIO[h.severidad].bg, borderRadius:6, padding:"5px 9px" }}>
+      <b>{SEV_ENVIO[h.severidad].label} · {h.ambiente}</b> — {h.detalle}</div>)}</div>}
+    <div style={{ overflowX:"auto" }}><table style={{ width:"100%", borderCollapse:"collapse", background:"#fff" }}>
+      <thead><tr>{["Campo", "Cond.", "Especificación", "Valores / se envía", ...bases.map(b => `${b.a} · ${b.base}`), "Descripción"].map(h => <th key={h} style={{ ...th, fontSize:10 }}>{h}</th>)}</tr></thead>
+      <tbody>{(d.campos || []).map(c => { const r = riesgoDe(c.campo);
+        return <tr key={c.campo + (c.json || "")} style={{ background: r.some(x => x.severidad === "alta") ? "#fef2f2" : "transparent" }}>
+          <td style={{ ...td, fontWeight:700, color:DESIGN.ink, fontFamily:"ui-monospace, monospace" }}>{c.campo}{c.json && <div style={{ fontWeight:400, color:DESIGN.mutedSoft }}>{c.json}</div>}</td>
+          <td style={td}>{c.condicion || ""}</td>
+          <td style={{ ...td, fontFamily:"ui-monospace, monospace", whiteSpace:"nowrap" }}>{c.tipo}{c.tamano ? `(${c.tamano})` : ""}{c.sap && <div style={{ fontFamily:DESIGN.font, color:DESIGN.mutedSoft }}>SAP {[c.sap.campo, c.sap.longitud].filter(Boolean).join(" · ")}</div>}</td>
+          <td style={td}>{c.valores}{c.valor_interfaz && <div style={{ color:DESIGN.mutedSoft }}>{c.valor_interfaz}</div>}</td>
+          {bases.map(b => { const x = col(b, c.campo);
+            return <td key={b.a + b.base} style={{ ...td, fontFamily:"ui-monospace, monospace", whiteSpace:"nowrap", color: !b.tabla ? DESIGN.mutedSoft : x ? DESIGN.inkSoft : "#b91c1c" }}>{!b.tabla ? "—" : x ? `${x.t}${x.n === false ? " NN" : ""}` : "no existe"}</td>; })}
+          <td style={{ ...td, minWidth:220 }}>{c.descripcion}{c.ampliada && <div style={{ color:DESIGN.mutedSoft }}>{c.ampliada}</div>}</td>
+        </tr>; })}</tbody>
+    </table></div>
+    {d.notas?.length > 0 && <div style={{ fontSize:12.5, color:DESIGN.muted, marginTop:8 }}><b>Notas de la hoja:</b> {d.notas.join(" · ")}</div>}
+    <div style={{ fontSize:11.5, color:DESIGN.mutedSoft, marginTop:6 }}>NN = obligatorio en la base (NOT NULL). Estructura de las bases según la instantánea {sp?.snapshot ? `del ${new Date(sp.snapshot).toLocaleString("es-CR")}` : "más reciente"} de schema_watch.</div>
   </div>;
 }
 
@@ -673,7 +892,7 @@ function DetalleAbstracto({ f, onReprocesar, onEliminar }) {
 
 // ── Base de conocimiento ─────────────────────────────────────────────────────
 const TIPOS = { solicitud:"Solicitudes de cambio a ePRAC", tabla:"Tablas (estructura real de las bases)", pantalla_wms:"Pantallas de eFlow WMS", pantalla_hh:"Pantallas del handheld", pantalla_wmh:"Pantallas de Torre de Control", pantalla_sorter:"Pantallas del SORTER CLIRO",
-  pantalla_softland:"Menús de Softland por módulo", appolo:"AppOLO (módulos, manual, funciones e integraciones)", proceso:"Procesos del BPA (con pasos)", regla:"Reglas operativas", contexto:"Contexto (aplicaciones, clientes, brechas)", estandar:"Estándares y plantillas de ePRAC", abstracto:"Conocimiento abstracto (correos, chats, capturas, notas)" };
+  pantalla_softland:"Menús de Softland por módulo", appolo:"AppOLO (módulos, manual, funciones e integraciones)", proceso:"Procesos del BPA (con pasos)", regla:"Reglas operativas", contexto:"Contexto (aplicaciones, clientes, brechas)", estandar:"Estándares y plantillas de ePRAC", interfaz:"Interfaces ERP↔WMS (especificación cruzada con QA y PROD)", planilla:"Excel cargados (hojas de datos)", abstracto:"Conocimiento abstracto (correos, chats, capturas, notas)" };
 function Conocimiento() {
   const [cuenta, setCuenta] = useState(null);
   useEffect(() => {

@@ -10,6 +10,10 @@
 //   3. Documentación oficial ePRAC cargada desde el BPA (bucket privado eprac-docs,
 //      registro en eprac_cargas): se suma a la carpeta con la misma lógica y cada
 //      carga queda procesada, duplicada o con error.
+//   4. Excel (.xlsx / .xlsm): se leen todas las hojas. Las que especifican una
+//      interfaz (guía de modelado de ePRAC) se cruzan con la estructura real de su
+//      tabla en PROD y QA y quedan en interfaces_spec con los riesgos que anticipan;
+//      las demás, como datos consultables (tipo «planilla»).
 // Uso: node asesor/ingestar.mjs ["C:\ruta\a\las\solicitudes"] [--solo-si-pendientes]
 //   --solo-si-pendientes: termina de inmediato si no hay cargas pendientes (job eprac_docs)
 // Credenciales: ../.env (clave de servicio de Supabase). Solo escribe en Supabase.
@@ -20,6 +24,8 @@ import zlib from "zlib";
 import crypto from "crypto";
 import { execFileSync } from "child_process";
 import { pathToFileURL, fileURLToPath } from "url";
+import { leerXlsx, interpretarHojaInterfaz, perfilarHoja, textoHoja } from "./xlsx.mjs";
+import { ubicarInterfaz, compararInterfaz, textoInterfaz, CLIENTES_INTERFAZ } from "./interfaces.mjs";
 
 const RAIZ = path.join(path.dirname(fileURLToPath(import.meta.url)), "..");
 const DATA = path.join(RAIZ, "olo-architecture", "src", "data");
@@ -186,13 +192,74 @@ function detectar(texto, titulo) {
 }
 
 const archivos = [];
-if (fs.existsSync(CARPETA)) (function recorrer(d) { for (const f of fs.readdirSync(d)) { const p = path.join(d, f); if (fs.statSync(p).isDirectory()) recorrer(p); else if (/\.(docx|pdf)$/i.test(f)) archivos.push({ p, rel: path.relative(CARPETA, p), nombre: f }); } })(CARPETA);
+if (fs.existsSync(CARPETA)) (function recorrer(d) { for (const f of fs.readdirSync(d)) { const p = path.join(d, f); if (fs.statSync(p).isDirectory()) recorrer(p); else if (/\.(docx|pdf|xlsx|xlsm)$/i.test(f) && !f.startsWith("~$")) archivos.push({ p, rel: path.relative(CARPETA, p), nombre: f }); } })(CARPETA);
 archivos.sort((a, b) => a.rel.localeCompare(b.rel));
 // después de la carpeta, lo cargado desde el BPA (si ya estaba en la carpeta, queda como duplicado)
 for (const c of CARGAS) if (c.local) archivos.push({ p: c.local, rel: `BPA/${c.nombre}`, nombre: c.nombre, carga: c });
-const vistos = new Map(), solicitudes = [], otrosDocs = [];
+const vistos = new Map(), solicitudes = [], otrosDocs = [], interfaces = [];
 const resultadoCarga = (c, cambios) => { if (c) Object.assign(c, { resultado: { ...cambios, procesado_at: new Date().toISOString() } }); };
+
+// ── Excel: todas las hojas, interpretadas y clasificadas ────────────────────
+const slugDe = s => norm(s).replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 60);
+// cliente: primero el nombre del archivo, después el contenido
+const clienteDe = (nombre, contenido) => CLIENTES_INTERFAZ.find(c => new RegExp(`\\b${c}\\b`, "i").test(nombre))
+  || CLIENTES_INTERFAZ.find(c => new RegExp(`\\b${c}\\b`, "i").test(contenido.slice(0, 5000))) || null;
+function procesarExcel(p, rel, nombre, carga) {
+  let libro;
+  try { libro = leerXlsx(fs.readFileSync(p)); }
+  catch (e) { console.log(`  ✗ ${nombre}: ${e.message}`); resultadoCarga(carga, { estado: "error", mensaje: "No se pudo leer el Excel: está dañado, protegido con contraseña o no es un .xlsx válido (un .xls antiguo hay que guardarlo como .xlsx)." }); return; }
+  const hojas = libro.hojas.filter(h => h.filas.some(f => f?.some(Boolean)));
+  if (!hojas.length) { resultadoCarga(carga, { estado: "error", mensaje: "El Excel no tiene datos en ninguna hoja." }); return; }
+  const plano = hojas.map(h => `${h.nombre}\n${textoHoja(h, 5e6)}`).join("\n");
+  const hash = crypto.createHash("sha1").update(plano.replace(/\s+/g, " ")).digest("hex");
+  if (vistos.has(hash)) { console.log(`  = ${rel} (duplicado, se omite)`); resultadoCarga(carga, { estado: "duplicado", mensaje: `Es el mismo Excel que «${vistos.get(hash)}».` }); return; }
+  vistos.set(hash, rel);
+  const base = nombre.replace(/\.(xlsx|xlsm)$/i, "").replace(/\s+/g, " ").trim(), slug = slugDe(base);
+  const cliente = clienteDe(base, plano);
+  const comun = { archivo: rel, fuente: carga ? "Cargado en el BPA" : "Carpeta ePRAC", fecha: carga ? carga.created_at : fs.statSync(p).mtime.toISOString(),
+    carga_id: carga?.id || null, carga_path: carga?.path || null, documento: base, cliente };
+  const resumen = [];
+  for (const h of hojas) {
+    const spec = interpretarHojaInterfaz(h), hs = slugDe(h.nombre);
+    if (spec) {
+      const ambientes = ubicarInterfaz(snap, spec, cliente);
+      const hallazgos = compararInterfaz(spec, ambientes);
+      const tabla_bd = ambientes.PROD.find(b => b.tabla)?.tabla || ambientes.QA.find(b => b.tabla)?.tabla || null;
+      const id = `${cliente || "GENERAL"}:${slug}:${hs}`;
+      const fila = { id, cliente, interfaz: spec.interfaz, tabla: spec.tabla, tabla_bd, hoja: h.nombre, oculta: h.oculta, documento: base, archivo: rel,
+        direccion: spec.direccion, descripcion: spec.descripcion, origen: spec.origen, notas: spec.notas, campos: spec.campos, ambientes, hallazgos,
+        carga_id: comun.carga_id, carga_path: comun.carga_path, snapshot: snap?.generado || null, updated_at: new Date().toISOString() };
+      interfaces.push(fila);
+      const altas = hallazgos.filter(x => x.severidad === "alta").length;
+      otrosDocs.push({ id: `interfaz:${id}`, tipo: "interfaz", ref: id, titulo: `Interfaz ${cliente || ""} · ${spec.interfaz} (hoja «${h.nombre}»)`.replace(/\s+/g, " "), texto: textoInterfaz(fila).slice(0, 150000),
+        meta: { ...comun, categoria: "interfaz", hoja: h.nombre, oculta: h.oculta, interfaz: spec.interfaz, tabla_bd, direccion: spec.direccion, campos: spec.campos.length,
+          requeridos: spec.campos.filter(c => c.requerido).length, alertas: altas, solicitudes: [] } });
+      resumen.push({ hoja: h.nombre, tipo: "interfaz", interfaz: spec.interfaz, tabla_bd, direccion: spec.direccion, campos: spec.campos.length, alertas: altas, oculta: h.oculta, id });
+    } else {
+      const perf = perfilarHoja(h);
+      const texto = [`Hoja «${h.nombre}» del Excel «${base}»${h.oculta ? " (hoja OCULTA en el libro)" : ""}${cliente ? `, cliente ${cliente}` : ""}: ${perf.filas.length} filas de datos y ${perf.columnas.length} columnas${h.truncada ? " (se leyeron las primeras 20 000 filas)" : ""}.`,
+        perf.columnas.length && `Columnas:\n${perf.columnas.map(c => `- ${c.nombre} [${c.letra}] ${c.tipo}: ${c.llenas} llenas, ${c.distintos} valores distintos, hasta ${c.max_largo} caracteres. Ej.: ${c.ejemplos.slice(0, 4).join(" · ")}`).join("\n")}`,
+        `Contenido (fila: celdas):\n${textoHoja(h, 140000)}`].filter(Boolean).join("\n");
+      otrosDocs.push({ id: `planilla:${slug}:${hs}`, tipo: "planilla", ref: `${slug}:${hs}`, titulo: `Excel «${base}» › ${h.nombre}`, texto,
+        meta: { ...comun, categoria: "hoja", hoja: h.nombre, oculta: h.oculta, filas: perf.filas.length, columnas: perf.columnas.slice(0, 60), solicitudes: [] } });
+      resumen.push({ hoja: h.nombre, tipo: "datos", filas: perf.filas.length, columnas: perf.columnas.length, oculta: h.oculta, id: `planilla:${slug}:${hs}` });
+    }
+  }
+  const nInt = resumen.filter(x => x.tipo === "interfaz"), altas = nInt.reduce((n, x) => n + x.alertas, 0);
+  const clase = nInt.length ? "interfaces" : "datos";
+  otrosDocs.push({ id: `planilla:${slug}`, tipo: "planilla", ref: slug, titulo: base, texto: [
+    `Excel «${base}»${cliente ? ` (cliente ${cliente})` : ""}: ${hojas.length} hojas.${nInt.length ? ` ${nInt.length} son especificaciones de interfaces (guía de modelado de ePRAC), cruzadas con la estructura real de QA y producción.` : ""}`,
+    ...resumen.map(x => x.tipo === "interfaz" ? `- Hoja «${x.hoja}»${x.oculta ? " (oculta)" : ""}: interfaz ${x.interfaz} (${x.direccion || "—"}), ${x.campos} campos, tabla ${x.tabla_bd || "no encontrada"}${x.alertas ? `, ${x.alertas} riesgos que harían fallar un envío` : ""}.`
+      : `- Hoja «${x.hoja}»${x.oculta ? " (oculta)" : ""}: datos, ${x.filas} filas y ${x.columnas} columnas.`),
+  ].join("\n"), meta: { ...comun, categoria: "libro", clase, hojas: resumen, alertas: altas, solicitudes: [] } });
+  const msj = nInt.length ? `Guía de interfaces${cliente ? ` de ${cliente}` : ""}: ${nInt.length} interfaces de ${hojas.length} hojas, cruzadas con QA y producción${altas ? ` · ${altas} riesgos que harían fallar un envío` : ""}. Está en «Interfaces y Excel».`
+    : `Excel con ${hojas.length} hoja(s) de datos (${resumen.reduce((n, x) => n + (x.filas || 0), 0)} filas): está en «Interfaces y Excel» y en la base de conocimiento.`;
+  resultadoCarga(carga, { estado: "procesado", tipo: clase === "interfaces" ? "interfaces" : "planilla", mensaje: msj });
+  console.log(`  ✓ ${rel}: ${msj}`);
+}
+
 for (const { p, rel, nombre, carga } of archivos) {
+  if (/\.(xlsx|xlsm)$/i.test(p)) { procesarExcel(p, rel, nombre, carga); continue; }
   let texto;
   try { texto = /\.pdf$/i.test(p) ? textoPdf(p) : textoDocx(p); } catch (e) { console.log(`  ✗ ${nombre}: ${e.message}`); resultadoCarga(carga, e.sinPdftotext ? { estado: "pendiente", mensaje: "El equipo del despachador no tiene el lector de PDF (pdftotext): el archivo está bien y se procesará cuando se instale." }
     : { estado: "error", mensaje: /\.pdf$/i.test(p) ? "No se pudo leer el PDF: está dañado, protegido o no es un PDF válido." : "No se pudo leer el Word: está dañado o no es un .docx válido (los .doc antiguos no se aceptan)." }); continue; }
@@ -263,6 +330,10 @@ for (const d of otrosDocs) {
     .filter(x => x.n >= 0.75).sort((a, b) => b.n - a.n).slice(0, 4).map(x => ({ id: x.s.id, titulo: x.s.titulo }));
 }
 console.log(`Solicitudes: ${solicitudes.length} · otros documentos: ${otrosDocs.length} · con relación: ${solicitudes.filter(s => s.relacion).map(s => `${s.titulo} → ${s.relacion.tipo} de «${s.relacion.titulo}»`).join(" · ")}`);
+// Especificaciones de interfaces (de los Excel): se regeneran completas en cada corrida
+await api("DELETE", "interfaces_spec?id=neq.__ninguna__");
+if (interfaces.length) await upsert("interfaces_spec", interfaces);
+console.log(`Interfaces: ${interfaces.length} (${interfaces.reduce((n, x) => n + x.hallazgos.filter(h => h.severidad === "alta").length, 0)} riesgos altos)`);
 // estado y notas no se envían: al re-ingerir se conservan los que se editaron en el BPA
 // el número de ePRAC solo se envía si el documento lo trae: no se borra el que vino de la lista de verificados
 // (dos lotes: en un mismo lote todas las filas deben traer las mismas columnas)
@@ -298,7 +369,7 @@ docs.push(...otrosDocs);
 // Conversaciones con el asesor como conocimiento (tipo «consulta»): así no se vuelve a analizar
 // lo mismo. Se regeneran desde la base: una conversación eliminada sale también de aquí.
 // (Misma forma que docConsulta() de la función asesor-cambios, que la indexa al momento.)
-const CONSULTAS = await api("GET", "asesor_consultas?select=id,pregunta,respuesta,created_at,conversacion,adjuntos&order=id", null, "count=none");
+const CONSULTAS = await api("GET", "asesor_consultas?select=id,pregunta,respuesta,created_at,conversacion,adjuntos,modo&order=id", null, "count=none");
 for (const c of CONSULTAS) {
   const r = c.respuesta || {}, a = r.afecta || {}, fecha = String(c.created_at || "").slice(0, 10);
   const lista = xs => Array.isArray(xs) ? xs.join(", ") : "";
@@ -310,8 +381,13 @@ for (const c of CONSULTAS) {
     `Afecta · tablas: ${lista(a.tablas) || "—"} · pantallas: ${lista(a.pantallas) || "—"} · procesos: ${lista(a.procesos) || "—"} · clientes: ${lista(a.clientes) || "—"}`,
     r.solicitudes_relacionadas?.length && `Solicitudes relacionadas: ${r.solicitudes_relacionadas.map(s => `${s.titulo} (${s.relacion})`).join(" · ")}`,
     r.preguntas_abiertas?.length && `Preguntas abiertas: ${r.preguntas_abiertas.join(" · ")}`,
+    // vista de pruebas: recorrido en las bases, causas e información pedida
+    c.modo === "pruebas" && `Vista: Asesor de pruebas funcionales y técnicas${r.responsable ? ` · responsable: ${r.responsable}` : ""}`,
+    r.recorrido?.length && `Recorrido: ${r.recorrido.map(x => `${x.etapa} [${x.sistema}] ${x.estado}: ${x.detalle}`).join(" · ")}`,
+    r.causas_probables?.length && `Causas probables: ${r.causas_probables.map(x => `${x.causa} (${x.probabilidad}; ${x.evidencia})`).join(" · ")}`,
+    r.informacion_necesaria?.length && `Información pedida: ${r.informacion_necesaria.join(" · ")}`,
     r.analisis && `Análisis:\n${String(r.analisis).slice(0, 6000)}`,
-  ].filter(Boolean).join("\n"), { consulta_id: c.id, fecha, veredicto: r.veredicto || null, conversacion: c.conversacion || null });
+  ].filter(Boolean).join("\n"), { consulta_id: c.id, fecha, veredicto: r.veredicto || null, conversacion: c.conversacion || null, modo: c.modo || "cambios" });
 }
 
 // tablas: estructura real (instantánea) + lo mapeado en el BPA
@@ -333,7 +409,11 @@ if (snap) {
   // eFlow: la base real de OLO Costa Rica (EFLOW_OLO); si no se puede leer, se usa Beval VE (mismo producto)
   const eflowCR = !snap.instancias["eflow-prod-cr"]?.bases?.EFLOW_OLO?.error && Object.keys(snap.instancias["eflow-prod-cr"]?.bases?.EFLOW_OLO?.esquemas || {}).length;
   const bases = [eflowCR ? ["eflow-prod-cr", "EFLOW_OLO", "eflow", "eFlow WMS · EFLOW_OLO (producción Costa Rica)"] : ["eflow-prod-ve", "EFLOW_BEVAL", "eflow", "eFlow WMS (estructura del producto, tomada de Beval VE porque EFLOW_OLO no se pudo leer)"],
-    ["eflow-prod-cr", "EFLOW_WMH", "wmh", "Torre de Control WMH (Costa Rica)"], ["softland-qa-ve", "EINTEGRA_CONFIG", "eintegra", "eIntegra (middleware ERP↔WMS)"]];
+    ["eflow-prod-cr", "EFLOW_WMH", "wmh", "Torre de Control WMH (Costa Rica)"], ["softland-qa-ve", "EINTEGRA_CONFIG", "eintegra", "eIntegra (middleware ERP↔WMS)"],
+    // bases de integración por cliente (las interfaces llegan aquí antes de entrar a eFlow), en producción y QA
+    ["eflow-prod-cr", "EINTEGRA_EPA", "eintegra_epa", "eIntegra EPA · EINTEGRA_EPA (PRODUCCIÓN Costa Rica)"], ["eflow-qa-cr", "QA_SAP_EFLOW", "eintegra_epa_qa", "eIntegra EPA / SAP · QA_SAP_EFLOW (QA Costa Rica)"],
+    ["eflow-prod-cr", "EINTEGRA_COFERSA", "eintegra_cofersa", "eIntegra Cofersa · EINTEGRA_COFERSA (PRODUCCIÓN Costa Rica)"],
+    ["eflow-prod-cr", "EINTEGRA_MAYOREO", "eintegra_mayoreo", "eIntegra Mayoreo · EINTEGRA_MAYOREO (PRODUCCIÓN Costa Rica)"], ["eflow-qa-cr", "QA_MAYOREO_EFLOW", "eintegra_mayoreo_qa", "eIntegra Mayoreo · QA_MAYOREO_EFLOW (QA Costa Rica)"]];
   for (const [inst, db, clave, nombre] of bases) {
     const b = snap.instancias[inst]?.bases?.[db]; if (!b || b.error) continue;
     const fksDe = {}; (b.fks || []).forEach(f => { const t = f.de.split(".")[1].toUpperCase(); (fksDe[t] ||= []).push(`${f.de.split(".").slice(2).join(".")} → ${f.a.split(".").slice(1).join(".")}`); });

@@ -20,3 +20,7 @@ schema_watch/reports/
 jobs/.lock
 jobs/despachador.log
 softland_dd/historial/
+
+# Puente de datos (Asesor de pruebas)
+puente/puente.lock
+puente/puente.log

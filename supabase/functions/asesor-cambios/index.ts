@@ -15,6 +15,8 @@ const MODELO = Deno.env.get("ASESOR_MODEL") ?? "gpt-4.1";
 const SUPABASE_URL = Deno.env.get("SUPABASE_URL")!;
 const SUPABASE_ANON_KEY = Deno.env.get("SUPABASE_ANON_KEY")!;
 const MAX_VUELTAS = 14;
+// Supabase corta la función a los ~150 s: pasado este tiempo el agente deja de consultar y concluye
+const PRESUPUESTO_MS = 80_000;
 
 const INSTRUCCIONES = `Eres el ASESOR DE CAMBIOS del WMS de OLO Logistics. El WMS es eFlow (escritorio y handheld RF), fabricado por ePRAC, junto con la Torre de Control (WMH), el SORTER CLIRO de Mecalux, el middleware eIntegra y el ERP Softland. Además está AppOLO, la app propia de OLO (AppOLO Desk web y AppOLO móvil, sobre Firebase/Firestore y Supabase): recepción y aperturas, (New)Despacho EPA con boleta y casetilla, mantenimiento y OTs, seguridad ocupacional, MRP de tarimas e insumos; se integra con SRO (reservas) y el reloj BIT2. Un cambio en AppOLO lo hace el equipo de Aplicaciones OLO, no ePRAC. Clientes y compañías: Cofersa, EPA, Mayoreo (Costa Rica) y Febeca, Beval, Sillaca (Venezuela).
 
@@ -178,10 +180,12 @@ También tienes las herramientas de conocimiento del asesor: buscar_conocimiento
       const cuerpo: Record<string, unknown> = { model: MODELO, instructions: instrucciones, input: entrada, tools: herramientas,
         text: { format: pruebas ? { type: "json_schema", name: "resultado_prueba", schema: ESQUEMA_PRUEBAS, strict: true } : { type: "json_schema", name: "evaluacion_cambio", schema: ESQUEMA, strict: true } } };
       if (anterior) cuerpo.previous_response_id = anterior;
-      // última vuelta: debe concluir con lo que ya reunió (sin más consultas)
-      if (vuelta === vueltas - 1) {
+      // modelos de razonamiento (gpt-5.x, o*): esfuerzo bajo para responder a tiempo
+      if (/^(gpt-5|o\d)/.test(MODELO)) cuerpo.reasoning = { effort: "low" };
+      // última vuelta (por número de vueltas o por tiempo): concluye con lo que ya reunió, sin más consultas
+      if (vuelta === vueltas - 1 || Date.now() - t0 > PRESUPUESTO_MS) {
         cuerpo.tool_choice = "none";
-        entrada = [...entrada, { role: "user", content: "Ya no hay más consultas disponibles: concluye ahora con la evidencia reunida. Lo que no alcanzaste a verificar va en preguntas_abiertas." }];
+        entrada = [...entrada, { role: "user", content: `Ya no hay más tiempo ni consultas disponibles: concluye AHORA con la evidencia reunida. Lo que no alcanzaste a verificar va en ${pruebas ? "informacion_necesaria y en el recorrido como no_verificado" : "preguntas_abiertas"}.` }];
         cuerpo.input = entrada;
       }
       const r = await fetch("https://api.openai.com/v1/responses", { method: "POST", headers: { Authorization: `Bearer ${OPENAI_API_KEY}`, "Content-Type": "application/json" }, body: JSON.stringify(cuerpo) });
@@ -196,13 +200,13 @@ También tienes las herramientas de conocimiento del asesor: buscar_conocimiento
         try { final = JSON.parse(texto); } catch { final = { veredicto: "falta_informacion", resumen: texto.slice(0, 2000) }; }
         break;
       }
-      entrada = [];
-      for (const c of llamadas) {
+      // las consultas de una misma vuelta corren en paralelo (ahorra tiempo frente al límite de la función)
+      entrada = await Promise.all(llamadas.map(async (c: { name: string; arguments?: string; call_id: string }) => {
         let args: Record<string, unknown> = {};
         try { args = JSON.parse(c.arguments ?? "{}"); } catch { /* argumentos inválidos */ }
         const salida = await ejecutar(c.name, args);
-        entrada.push({ type: "function_call_output", call_id: c.call_id, output: JSON.stringify(salida).slice(0, 30000) });
-      }
+        return { type: "function_call_output", call_id: c.call_id, output: JSON.stringify(salida).slice(0, 30000) };
+      }));
     }
     if (!final) final = { veredicto: "falta_informacion", resumen: "El análisis no terminó dentro del límite de consultas; intenta con una pregunta más concreta." };
     if (pruebas && final && typeof final === "object") (final as Record<string, unknown>).modo = "pruebas";

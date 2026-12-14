@@ -90,20 +90,20 @@ async function puente(supa: any) {
   return { vivo: hace != null && hace < 90, hace_segundos: hace, equipo: data?.ubicacion?.equipo ?? null, activo: data?.config?.activo ?? false };
 }
 
-// Deja la consulta para el puente y espera su resultado (hasta ~50 s)
+// Deja la consulta para el puente y espera su resultado (hasta ~25 s)
 async function pedir(supa: any, plantilla: string, parametros: Record<string, unknown>, conversacion: string | null) {
   const p = await puente(supa);
   if (!p.vivo) return { error: `El puente de datos está APAGADO (${p.hace_segundos == null ? "nunca ha latido" : `último latido hace ${Math.round(p.hace_segundos / 60)} min`}${p.equipo ? ` en el equipo ${p.equipo}` : ""}): no se pueden consultar las bases ahora. Responde con lo que sabes y di qué queda sin verificar. El despachador lo relanza en su siguiente revisión (máx. 15 min).` };
   const { data: fila, error } = await supa.from("bd_consultas").insert({ plantilla, parametros, conversacion }).select("id").single();
   if (error) return { error: `No se pudo encolar la consulta: ${error.message}` };
   const t0 = Date.now();
-  while (Date.now() - t0 < 50000) {
+  while (Date.now() - t0 < 25000) {
     await new Promise(r => setTimeout(r, 700));
     const { data } = await supa.from("bd_consultas").select("estado,resultado,error,duracion_ms").eq("id", fila.id).maybeSingle();
     if (data?.estado === "listo") return { ...data.resultado, _consulta: fila.id, _ms: data.duracion_ms };
     if (data?.estado === "error") return { error: `La base respondió con error: ${data.error}`, _consulta: fila.id };
   }
-  return { error: "La consulta tardó más de 50 s y se dejó de esperar (la base puede estar lenta o la consulta es muy pesada): afínala o intenta de nuevo.", _consulta: fila.id };
+  return { error: "La consulta tardó más de 25 s y se dejó de esperar (la base puede estar lenta o la consulta es muy pesada): afínala o intenta de nuevo.", _consulta: fila.id };
 }
 
 export async function ejecutarPruebas(supa: any, nombre: string, a: Record<string, unknown>, conversacion: string | null) {
